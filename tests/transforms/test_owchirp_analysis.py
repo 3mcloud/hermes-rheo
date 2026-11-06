@@ -142,3 +142,86 @@ def test_parse_value_with_prefix(text, expected):
 def test_parse_value_with_prefix_none_returns_nan():
     result = OWChirpAnalysis.parse_value_with_prefix(None)
     assert np.isnan(result)
+
+
+HR30_FILE = "test_hr30_trios_aw_freq_chirp_correlated.txt"
+
+
+def _columns(dataset):
+    return dict(zip(dataset.data_array_names, dataset.data_arrays))
+
+
+def _ratio_to_reference(chirp, reference, name):
+    """Chirp modulus interpolated (log ω) onto the reference frequencies inside the band."""
+    w = chirp["angular frequency"]
+    w_ref = reference["angular frequency"]
+    inside = (w_ref > w.min()) & (w_ref < w.max())
+    chirp_on_ref = np.interp(np.log(w_ref[inside]), np.log(w), chirp[name])
+    return chirp_on_ref / reference[name][inside]
+
+
+def test_hr30_stress_controlled_chirps_match_correlated(datadir):
+    """HR-30 Arbitrary Wave and Frequency Chirp agree with TRIOS Correlated moduli."""
+    mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
+    aw, fc, correlated = OWChirpAnalysis()(mset).measurements
+    reference = _columns(correlated.datasets[0])
+
+    for m in (aw, fc):
+        assert m.details["control_mode"] == "stress"
+        assert m.details["inertia_correction"] is True
+        assert m.details["strain_constant_source"] == "recorded"
+        # Ran at ~0.97 mm instead of the 1.5 mm header gap: Kγ = R/h = 4 mm / 0.97 mm.
+        np.testing.assert_allclose(m.details["recorded_gap"], 0.97, atol=0.005)
+        np.testing.assert_allclose(
+            m.details["strain_constant"], 4.0 / m.details["recorded_gap"], rtol=2e-3
+        )
+
+        chirp = _columns(m.datasets[0])
+        np.testing.assert_allclose(
+            _ratio_to_reference(chirp, reference, "storage modulus"), 1, atol=0.03
+        )
+        np.testing.assert_allclose(
+            _ratio_to_reference(chirp, reference, "loss modulus"), 1, atol=0.05
+        )
+
+
+def test_control_mode_overrides_serial_number(datadir):
+    """``control_mode="strain"`` forces σ̃/γ̃ on a stress-controlled (HR-30) file."""
+    mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
+    aw, fc, _ = OWChirpAnalysis(control_mode="strain")(mset).measurements
+    for m in (aw, fc):
+        assert m.details["control_mode"] == "strain"
+        assert m.details["inertia_correction"] is False
+
+
+def test_invalid_control_mode_raises():
+    with pytest.raises(ValueError, match="control_mode"):
+        OWChirpAnalysis(control_mode="torque")
+
+
+@pytest.mark.parametrize("fs", [488.0, 976.0])
+def test_stress_controlled_strain_rate_has_no_phase_lag(fs):
+    """Central-difference strain rate: no ω·Δt/2 phase error (Hudson-Kershaw et al. 2024)."""
+    G, eta = 2.0e6, 2.0e4
+    w0, w1, duration, wait, taper = 0.6, 60.0, 14.0, 1.0, 0.1
+    t_chirp = np.arange(0, duration, 1 / fs)
+    alpha = np.log(w1 / w0) / duration
+    edge = taper * duration / 2
+    window = np.ones_like(t_chirp)
+    rise, fall = t_chirp < edge, t_chirp > duration - edge
+    window[rise] = np.sin(np.pi * t_chirp[rise] / (2 * edge)) ** 2
+    window[fall] = np.sin(np.pi * (duration - t_chirp[fall]) / (2 * edge)) ** 2
+    chirp = 1e-3 * window * np.sin(w0 / alpha * (np.exp(alpha * t_chirp) - 1))
+    strain = np.concatenate([np.zeros(int(wait * fs)), chirp, np.zeros(int(2 * fs))])
+    t = np.arange(strain.size) / fs
+
+    n = 4 * strain.size
+    omega_n = 2 * np.pi * np.fft.rfftfreq(n, 1 / fs)
+    stress = np.fft.irfft(np.fft.rfft(strain, n) * (G + 1j * eta * omega_n), n)[: strain.size]
+
+    omega, _, _, gp, gpp, _, _ = OWChirpAnalysis.moduli_owchirp_stress_controlled_IC(
+        t, strain, stress, fs, w0, w1, K_stress=1.0, K_strain=1.0, I=0.0, c=0.0, mu=0.0
+    )
+    band = (omega > 2) & (omega < 50)
+    delta = np.degrees(np.arctan2(gpp[band], gp[band]))
+    np.testing.assert_allclose(delta, np.degrees(np.arctan(eta * omega[band] / G)), atol=0.2)

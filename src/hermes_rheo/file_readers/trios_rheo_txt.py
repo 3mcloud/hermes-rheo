@@ -1561,7 +1561,8 @@ class TriosRheoReader(file_reader.FileReader):
         """
         Extract Frequency Chirp parameters from the [Procedure: Steps] block.
         Expected patterns (examples):
-            - "Frequency 0.1 Hz to 10.0 Hz"
+            - "Frequency 0.1 Hz to 10.0 Hz" or
+              "Angular frequency 0.6 rad/s to 60.0 rad/s" (stored in Hz)
             - "Total length of chirp 10.0 s"
             - "Baseline time 2.5 s"
             - "... (976 points/s approximately)"
@@ -1625,9 +1626,15 @@ class TriosRheoReader(file_reader.FileReader):
             m_len = re.search(
                 r"Total\s+length\s+of\s+chirp\s+([\d.,]+)\s*s", chunk, flags=re.IGNORECASE
             )
-            # Parse frequency range "Frequency 0.1 Hz to 10.0 Hz"
+            # Parse frequency range "Frequency 0.1 Hz to 10.0 Hz" or, in newer
+            # exports, "Angular frequency 0.6 rad/s to 60.0 rad/s".
             m_freq = re.search(
                 r"Frequency\s+([\d.,]+)\s*Hz\s*to\s*([\d.,]+)\s*Hz", chunk, flags=re.IGNORECASE
+            )
+            m_angular = re.search(
+                r"Angular\s+frequency\s+([\d.,]+)\s*rad/s\s*to\s*([\d.,]+)\s*rad/s",
+                chunk,
+                flags=re.IGNORECASE,
             )
             # Parse sampling rate " (976 points/s approximately)"
             m_fs = re.search(
@@ -1651,8 +1658,14 @@ class TriosRheoReader(file_reader.FileReader):
 
             waiting_time = _to_float(m_baseline.group(1)) if m_baseline else float("nan")
             chirp_length = _to_float(m_len.group(1)) if m_len else float("nan")
-            f_lo_hz = _to_float(m_freq.group(1)) if m_freq else float("nan")
-            f_hi_hz = _to_float(m_freq.group(2)) if m_freq else float("nan")
+            if m_freq:
+                f_lo_hz = _to_float(m_freq.group(1))
+                f_hi_hz = _to_float(m_freq.group(2))
+            elif m_angular:
+                f_lo_hz = _to_float(m_angular.group(1)) / (2 * np.pi)
+                f_hi_hz = _to_float(m_angular.group(2)) / (2 * np.pi)
+            else:
+                f_lo_hz = f_hi_hz = float("nan")
             fs = _to_float(m_fs.group(1)) if m_fs else float("nan")
             tapering_percent = _to_float(m_taper.group(1)) if m_taper else float("nan")
 

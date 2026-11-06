@@ -4,6 +4,38 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `OWChirpAnalysis(control_mode="auto" | "stress" | "strain")` selects the
+  stress- or strain-controlled analysis for both Arbitrary Wave and Frequency
+  Chirp steps. `"auto"` (default) keeps the decision on the instrument serial
+  number (TA HR/DHR → stress). The choice and the constants used are stored in
+  `details["control_mode"]`, `details["inertia_correction"]`,
+  `details["strain_constant"]`, `details["strain_constant_source"]` and
+  `details["recorded_gap"]`.
+
+### Changed
+- Arbitrary Wave steps on stress-controlled instruments (TA HR/DHR) are now
+  analysed like Frequency Chirp steps: FFT of the strain rate,
+  G* = iω·σ̃/γ̇̃, with inertia, bearing-friction and compliance correction from
+  the TRIOS header (Hudson-Kershaw et al., J. Non-Newton. Fluid Mech. 333,
+  105307, 2024). Previously they used σ̃/γ̃ without correction.
+- Frequency Chirp steps on strain-controlled instruments (e.g. ARES-G3) now use
+  σ̃/γ̃ instead of the stress-controlled inertia correction.
+- The stress-controlled correction uses the strain constant recorded with the
+  step (`strain constant` column, from the actual gap) instead of the header
+  value for the nominal gap.
+
+### Fixed
+- `OWChirpAnalysis.moduli_owchirp_stress_controlled_IC`: the strain rate is a
+  central difference instead of a forward difference, which lagged half a
+  sample and lowered the phase angle by ω·Δt/2 (≈3.5° at 60 rad/s and
+  488 pts/s).
+- `TriosRheoReader` / `OWChirpAnalysis`: Frequency Chirp steps whose band is
+  written as `Angular frequency 0.6 rad/s to 60.0 rad/s` (e.g. HR-30) are
+  parsed; previously the band was NaN and no moduli were returned.
+
 ## [2.0.0]
 
 ### Changed
