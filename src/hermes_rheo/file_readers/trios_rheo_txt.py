@@ -1417,7 +1417,7 @@ class TriosRheoReader(file_reader.FileReader):
         """
         data = {}
         original_waves = []
-        total_repeat_count = 1  # Default value if no "Repeat Count" is found
+        total_repeat_count = 0  # Extra repeats; 0 when no "Repeat Count" is found
 
         # Extract original waves and repeat count
         for line in file_content:

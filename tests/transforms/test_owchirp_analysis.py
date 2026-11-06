@@ -186,12 +186,61 @@ def test_hr30_stress_controlled_chirps_match_correlated(datadir):
 
 
 def test_control_mode_overrides_serial_number(datadir):
-    """``control_mode="strain"`` forces σ̃/γ̃ on a stress-controlled (HR-30) file."""
+    """``control_mode="strain"`` forces the σ̃/γ̃ transform on a stress-controlled (HR-30) file."""
     mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
     aw, fc, _ = OWChirpAnalysis(control_mode="strain")(mset).measurements
     for m in (aw, fc):
         assert m.details["control_mode"] == "strain"
-        assert m.details["inertia_correction"] is False
+        assert m.details["inertia_correction"] is True
+
+
+def test_inertia_correction_false_returns_plain_strain_controlled_moduli(datadir):
+    """With ``inertia_correction=False`` the strain-controlled moduli are σ̃/γ̃."""
+    mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
+    aw = OWChirpAnalysis(control_mode="strain", inertia_correction=False)(mset).measurements[0]
+    assert aw.details["inertia_correction"] is False
+    assert aw.details["correction_constants"] is None
+
+    t = _columns(aw.datasets[1])
+    after_wait = t["adjusted time"] > aw.details["waiting_time"]
+    _, _, _, gp, gpp, _ = OWChirpAnalysis.moduli_owchirp_strain_controlled(
+        t["adjusted strain"][after_wait],
+        t["adjusted stress"][after_wait],
+        aw.details["sampling_frequency"],
+        aw.details["initial_frequency"],
+        aw.details["final_frequency"],
+    )
+    result = _columns(aw.datasets[0])
+    np.testing.assert_allclose(result["storage modulus"], gp)
+    np.testing.assert_allclose(result["loss modulus"], gpp)
+
+
+def test_correct_moduli_inverts_compliance_inertia_and_friction():
+    """``correct_moduli`` recovers G* from the modulus seen through a compliant, inertial system."""
+    omega = np.logspace(-1, 2, 50)
+    g_true = 2e6 * (1j * omega * 0.1) / (1 + 1j * omega * 0.1) + 1e6
+    K_stress, K_strain, inertia, compliance, friction = 9.947e6, 4.19, 4.4e-6, 5.18e-3, 2.8e-7
+    sample = g_true * K_strain / K_stress
+    through_compliance = sample / (1 + compliance * sample)
+    observed = through_compliance - inertia * omega**2 + 1j * friction * omega
+    raw = observed * K_stress / K_strain
+
+    gp, gpp = OWChirpAnalysis.correct_moduli(
+        omega, raw, K_stress, K_strain, inertia, compliance, friction
+    )
+    np.testing.assert_allclose(gp, g_true.real, rtol=1e-10)
+    np.testing.assert_allclose(gpp, g_true.imag, rtol=1e-10)
+
+
+def test_strain_controlled_ic_without_constants_equals_plain_analysis():
+    rng = np.random.default_rng(0)
+    strain, stress = rng.normal(size=2000), rng.normal(size=2000)
+    plain = OWChirpAnalysis.moduli_owchirp_strain_controlled(strain, stress, 500.0, 1.0, 50.0)
+    ic = OWChirpAnalysis.moduli_owchirp_strain_controlled_IC(
+        strain, stress, 500.0, 1.0, 50.0, K_stress=1.0, K_strain=1.0, I=0.0, c=0.0, mu=0.0
+    )
+    np.testing.assert_allclose(ic[3], plain[3])
+    np.testing.assert_allclose(ic[4], plain[4])
 
 
 def test_invalid_control_mode_raises():
@@ -225,3 +274,32 @@ def test_stress_controlled_strain_rate_has_no_phase_lag(fs):
     band = (omega > 2) & (omega < 50)
     delta = np.degrees(np.arctan2(gpp[band], gp[band]))
     np.testing.assert_allclose(delta, np.degrees(np.arctan(eta * omega[band] / G)), atol=0.2)
+
+
+def test_arbitrary_wave_uses_each_steps_own_definition(datadir):
+    """Every Arbitrary Wave step reports the amplitude of its own wave definition."""
+    mset = TriosRheoReader().data_from_filepath(
+        datadir / "test_aresg2_trios_owchirp_tts.txt", create_composite_datasets=True
+    )
+    processed = OWChirpAnalysis()(mset)
+    applied = []
+    for m in processed.measurements:
+        step = m.conditions["method"].split("\t")[-1]
+        assert m.details["strain_applied"] == m.details[step]["wave 2"]["coef"][0], step
+        applied.append(m.details["strain_applied"])
+    np.testing.assert_allclose([applied[0], applied[-1]], [1e-4, 1e-5])
+
+
+@pytest.mark.parametrize(
+    "filename", ["test_dhr30_trios_owchirp.txt", "test_hr30_trios_aw_freq_chirp_correlated.txt"]
+)
+def test_dhr_reader_gives_one_wave_definition_per_step(datadir, filename):
+    """DHR exports without a repeat count are not duplicated."""
+    mset = TriosRheoReader().data_from_filepath(datadir / filename, create_composite_datasets=True)
+    steps = [
+        m.conditions["method"].split("\t")[-1]
+        for m in mset.measurements
+        if "Arbitrary Wave" in m.conditions["method"]
+    ]
+    keys = [k for k in mset.measurements[0].details if k.startswith("Arbitrary Wave")]
+    assert keys == steps

@@ -14,6 +14,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `details["control_mode"]`, `details["inertia_correction"]`,
   `details["strain_constant"]`, `details["strain_constant_source"]` and
   `details["recorded_gap"]`.
+- `OWChirpAnalysis(inertia_correction=True)`: the inertia, bearing-friction and
+  compliance correction is applied in both control modes; only the transform
+  differs (strain for strain control, strain rate for stress control). New
+  public `OWChirpAnalysis.correct_moduli` and
+  `OWChirpAnalysis.moduli_owchirp_strain_controlled_IC`. Constants used are in
+  `details["correction_constants"]`; header constants absent from the file
+  (e.g. instrument inertia and friction on ARES-G2) are taken as zero and listed
+  in `details["correction_constants_missing"]`. ARES-G2 compliance is
+  `Upper Compliance` + `Lower Compliance`; stress constants in Pa/g.cm are
+  converted.
 
 ### Changed
 - Arbitrary Wave steps on stress-controlled instruments (TA HR/DHR) are now
@@ -22,7 +32,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the TRIOS header (Hudson-Kershaw et al., J. Non-Newton. Fluid Mech. 333,
   105307, 2024). Previously they used σ̃/γ̃ without correction.
 - Frequency Chirp steps on strain-controlled instruments (e.g. ARES-G3) now use
-  σ̃/γ̃ instead of the stress-controlled inertia correction.
+  σ̃/γ̃ (then the same correction) instead of the strain-rate analysis.
+- Strain-controlled Arbitrary Wave steps (ARES-G2) are now corrected for
+  geometry compliance and inertia when the header constants are available
+  (anonymised tutorial files have zero constants and are unchanged).
 - The stress-controlled correction uses the strain constant recorded with the
   step (`strain constant` column, from the actual gap) instead of the header
   value for the nominal gap.
@@ -32,6 +45,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   central difference instead of a forward difference, which lagged half a
   sample and lowered the phase angle by ω·Δt/2 (≈3.5° at 60 rad/s and
   488 pts/s).
+- `OWChirpAnalysis`: each Arbitrary Wave step uses its own wave definition, so
+  `details["strain_applied"]` reports that step's amplitude; previously every
+  step after the first used the definition of `Arbitrary Wave - 1`.
+- `TriosRheoReader`: DHR/HR files without a repeat count no longer duplicate
+  the Arbitrary Wave definitions (`Arbitrary Wave - N` keys now match the steps).
 - `TriosRheoReader` / `OWChirpAnalysis`: Frequency Chirp steps whose band is
   written as `Angular frequency 0.6 rad/s to 60.0 rad/s` (e.g. HR-30) are
   parsed; previously the band was NaN and no moduli were returned.
