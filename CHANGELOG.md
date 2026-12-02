@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `ai_assistants/`: a hermes-rheo skill (`SKILL.md`, Agent Skills format)
+  and example project and personal instruction files for AI coding
+  assistants (GitHub Copilot, Claude, Cursor, Codex, Databricks Genie Code,
+  ...), with per-tool setup instructions.
 - `OWChirpAnalysis(control_mode="auto" | "stress" | "strain")` selects the
   stress- or strain-controlled analysis for both Arbitrary Wave and Frequency
   Chirp steps. `"auto"` (default) keeps the decision on the instrument serial
@@ -35,10 +39,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tests/fileio/test_data`: anonymised ARES-G3 (Arbitrary Wave, Frequency
   Chirp, Frequency sweep) and ARES-G2 (Frequency sweep, Arbitrary Wave)
   compliance fixtures.
-- `ai_assistants/`: a hermes-rheo skill (`SKILL.md`, Agent Skills format)
-  and example project and personal instruction files for AI coding
-  assistants (GitHub Copilot, Claude, Cursor, Codex, Databricks Genie Code,
-  ...), with per-tool setup instructions.
 
 ### Changed
 - Arbitrary Wave steps on stress-controlled instruments (TA HR/DHR) are now
