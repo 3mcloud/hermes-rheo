@@ -14,16 +14,26 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `details["control_mode"]`, `details["inertia_correction"]`,
   `details["strain_constant"]`, `details["strain_constant_source"]` and
   `details["recorded_gap"]`.
-- `OWChirpAnalysis(inertia_correction=True)`: the inertia, bearing-friction and
-  compliance correction is applied in both control modes; only the transform
-  differs (strain for strain control, strain rate for stress control). New
-  public `OWChirpAnalysis.correct_moduli` and
-  `OWChirpAnalysis.moduli_owchirp_strain_controlled_IC`. Constants used are in
-  `details["correction_constants"]`; header constants absent from the file
-  (e.g. instrument inertia and friction on ARES-G2) are taken as zero and listed
-  in `details["correction_constants_missing"]`. ARES-G2 compliance is
-  `Upper Compliance` + `Lower Compliance`; stress constants in Pa/g.cm are
-  converted.
+- `OWChirpAnalysis(inertia_correction=True)` corrects the moduli for the
+  instrument. Stress control (HR/DHR): inertia and bearing friction, then
+  compliance. Strain control (ARES-G2/G3): compliance only, since the
+  transducer is held stationary. The compliance correction is Eqs. 8-9 of
+  Hossain et al. (Rheol. Acta 64, 67-79, 2025), J'c = J'm - 1/G_max with
+  G_max = K_stress/(c·K_strain). New public `OWChirpAnalysis.correct_moduli`
+  and `OWChirpAnalysis.moduli_owchirp_strain_controlled_IC`. Constants used are
+  in `details["correction_constants"]`, with `details["G_max"]` and
+  `details["instrument_compliance"]`; missing header constants are taken as
+  zero and listed in `details["correction_constants_missing"]`. ARES
+  compliance is `Upper Compliance` + `Lower Compliance`; stress constants in
+  Pa/g.cm are converted.
+- A warning is logged when the measured G' or G'' exceeds 0.1·G_max, the
+  limit above which the compliance correction is unreliable (Hossain et al.).
+- `TriosRheoReader`: ARES-G3 Arbitrary Wave definitions (`Wave k True ...`
+  with A-D variables) and Frequency Chirp steps without `Total length of
+  chirp` (uses `Run time`) are parsed.
+- `tests/fileio/test_data`: anonymised ARES-G3 (Arbitrary Wave, Frequency
+  Chirp, Frequency sweep) and ARES-G2 (Frequency sweep, Arbitrary Wave)
+  compliance fixtures.
 
 ### Changed
 - Arbitrary Wave steps on stress-controlled instruments (TA HR/DHR) are now
@@ -32,10 +42,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the TRIOS header (Hudson-Kershaw et al., J. Non-Newton. Fluid Mech. 333,
   105307, 2024). Previously they used σ̃/γ̃ without correction.
 - Frequency Chirp steps on strain-controlled instruments (e.g. ARES-G3) now use
-  σ̃/γ̃ (then the same correction) instead of the strain-rate analysis.
+  σ̃/γ̃ (then the compliance correction) instead of the strain-rate analysis.
 - Strain-controlled Arbitrary Wave steps (ARES-G2) are now corrected for
-  geometry compliance and inertia when the header constants are available
-  (anonymised tutorial files have zero constants and are unchanged).
+  geometry compliance when the header constants are available (anonymised
+  tutorial files have zero constants and are unchanged).
+- The ARES `Friction Enabled` value is stored as `details["geometry_friction"]`
+  but is not used as a bearing friction.
 - The stress-controlled correction uses the strain constant recorded with the
   step (`strain constant` column, from the actual gap) instead of the header
   value for the nominal gap.
@@ -53,6 +65,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `TriosRheoReader` / `OWChirpAnalysis`: Frequency Chirp steps whose band is
   written as `Angular frequency 0.6 rad/s to 60.0 rad/s` (e.g. HR-30) are
   parsed; previously the band was NaN and no moduli were returned.
+- `OWChirpAnalysis`: Frequency Chirp steps whose header sampling rate is
+  missing or wrong (ARES-G3 reports 1 pts/s) use the rate of the recorded time
+  column.
+- `TriosRheoReader`: geometry metadata is read from the `[Geometry: Standard]`
+  and `[Geometry: Extended]` sections, so `geometry_name` is no longer the
+  sample name and HR friction flags are not taken as the friction value.
+- `TriosRheoReader`: Arbitrary Wave definitions are keyed by the data-step
+  names (e.g. `Arbitrary Wave - 2` after `Frequency - 1`), so
+  `details["strain_applied"]` is correct when other steps precede them.
 
 ## [2.0.0]
 
