@@ -9,7 +9,7 @@ spectrum is obtained from a single short measurement [Geri2018]_.
 for measurements containing either:
 
 * an Arbitrary Wave step (chirp programmed in the TRIOS arbitrary-wave
-  generator; TA Instruments ARES-G2/G3 and DHR series), or
+  generator; TA Instruments ARES-G2/G3, DHR and HR series), or
 * a Frequency Chirp step (built-in TRIOS OWCh; ARES-G3 and HR series).
 
 The same instrument correction is applied to both step types.
@@ -1405,7 +1405,7 @@ class OWChirpAnalysis(MeasurementTransform):
                 f"{method_key!r} was not extracted by the reader.  This "
                 f"usually means the instrument serial number is missing or "
                 f"unrecognised (got {serial!r}); supported prefixes are "
-                f"5343/5332/5333 (DHR), 4020/4010 (ARES-G2), 4060 "
+                f"5343/5332/5333 (HR/DHR), 4020/4010 (ARES-G2), 4060 "
                 f"(ARES-G3) and 0850 (Discovery HR).  Non-OWChirp "
                 f"measurements are unaffected by this."
             )

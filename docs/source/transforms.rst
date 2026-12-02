@@ -35,8 +35,9 @@ Perego (2025) [#ref-Perego2025]_.
    * **ARES-G3** — *Arbitrary Wave* and the native TRIOS *Frequency
      Chirp* method, which exports the transient signals together with
      the frequency-domain moduli calculated by TRIOS.
-   * **HR series** — *Frequency Chirp*, enabled by requesting an
-     activation key from `TA Instruments <https://www.tainstruments.com/>`_.
+   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*; the
+     latter is enabled by requesting an activation key from
+     `TA Instruments <https://www.tainstruments.com/>`_.
 
    ``OWChirpAnalysis`` handles both step types and applies the same
    instrument correction to both.

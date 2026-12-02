@@ -1798,14 +1798,14 @@ class TriosRheoReader(file_reader.FileReader):
                 metadata["instrument_serial_number"] = None
 
         # Serial-number dispatch selects the OWChirp wave-metadata parser
-        # (Arbitrary Wave layout differs between DHR and ARES G2/G3 /
+        # (Arbitrary Wave layout differs between HR/DHR and ARES G2/G3 /
         # Discovery HR).  Non-OWChirp measurements do not consume
         # ``wave_details`` at all, so if the serial is missing or
         # unfamiliar we still read the file — we simply leave
         # ``wave_details`` empty and let ``OWChirpAnalysis`` raise a
         # targeted error if a caller later tries to analyse an Arbitrary
         # Wave step from an unknown instrument.
-        _DHR_SERIALS = {"5343", "5332", "5333"}
+        _HR_DHR_SERIALS = {"5343", "5332", "5333"}
         _G2_SERIALS = {"4020", "4010"}
         _G3_SERIALS = {"4060"}
         _DISCOVERY_SERIALS = {"0850"}
@@ -1817,7 +1817,7 @@ class TriosRheoReader(file_reader.FileReader):
         )
 
         wave_details: dict[str, Any] = {}
-        if serial_prefix in _DHR_SERIALS:
+        if serial_prefix in _HR_DHR_SERIALS:
             wave_details = cls.__extract_wave_data_DHR(file_contents)
         elif serial_prefix in _G2_SERIALS | _G3_SERIALS | _DISCOVERY_SERIALS:
             wave_details = cls.__extract_wave_data_G2(file_contents)
