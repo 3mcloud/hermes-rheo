@@ -9,7 +9,7 @@ spectrum is obtained from a single short measurement [Geri2018]_.
 for measurements containing either:
 
 * an Arbitrary Wave step (chirp programmed in the TRIOS arbitrary-wave
-  generator; TA Instruments ARES-G2/G3, DHR and HR series), or
+  generator; TA Instruments ARES-G2/G3 and DHR series), or
 * a Frequency Chirp step (built-in TRIOS OWCh; ARES-G3 and HR series).
 
 The same instrument correction is applied to both step types.
