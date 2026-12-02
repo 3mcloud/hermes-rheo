@@ -29,18 +29,67 @@ Perego (2025) [#ref-Perego2025]_.
    signal.  ``OWChirpAnalysis`` was developed to Fourier-transform
    that signal into frequency-domain moduli.
 
-   Alternatives:
+   Available methods by instrument:
 
-   * **ARES-G3** ships a native TRIOS *Frequency Chirp* method that
-     exports both transient and pre-computed frequency-domain data.
-   * **DHR series** — the same *Frequency Chirp* method can be
-     enabled by requesting an activation key from
+   * **ARES-G2** and **DHR series** — *Arbitrary Wave* only.
+   * **ARES-G3** — *Arbitrary Wave* and the native TRIOS *Frequency
+     Chirp* method, which exports the transient signals together with
+     the frequency-domain moduli calculated by TRIOS.
+   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*; the
+     latter is enabled by requesting an activation key from
      `TA Instruments <https://www.tainstruments.com/>`_.
-   * **ARES-G2** — the *Arbitrary Wave* macro remains the only option.
 
-   ``OWChirpAnalysis`` handles both step types; for Frequency Chirp
-   steps it also applies inertia and compliance compensation using
-   the geometry constants exported by TRIOS.
+   ``OWChirpAnalysis`` handles both step types and applies the same
+   instrument correction to both.
+
+   **Instrument correction.** With ``instrument_correction=True`` (default)
+   the moduli are corrected with the constants exported in the TRIOS
+   header (stored in ``details["correction_constants"]``):
+
+   * **Stress control** (HR/DHR): instrument inertia and bearing
+     friction are removed first, :math:`G^{*} \leftarrow G^{*}_{m} +
+     (I\omega^{2} - i\mu\omega)K_{\mathrm{stress}}/K_{\mathrm{strain}}`
+     (Hudson-Kershaw et al., 2024), then the compliance correction below.
+   * **Strain control** (ARES-G2/G3): compliance only; the transducer
+     is held stationary, so inertia and friction do not enter. The
+     ARES ``Friction Enabled`` value is kept as metadata only.
+
+   The compliance correction follows Hossain et al. (2025), Eqs. 8–9.
+   With :math:`G_{\max} = K_{\mathrm{stress}}/(c\,K_{\mathrm{strain}})`,
+   where :math:`c` is the instrument compliance (upper + lower on ARES),
+
+   .. math::
+
+      J'_{c} = J'_{m} - \frac{1}{G_{\max}}, \qquad J''_{c} = J''_{m},
+
+   i.e.
+
+   .. math::
+
+      G'_{c} = \frac{G'_{m}\,(1 - G'_{m}/G_{\max}) - G''^{2}_{m}/G_{\max}}
+                     {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}},
+      \qquad
+      G''_{c} = \frac{G''_{m}}
+                      {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}.
+
+   ``G_max`` and ``instrument_compliance`` (:math:`1/G_{\max}`) are
+   stored in ``details``. A warning is logged when the measured
+   :math:`G'` or :math:`G''` exceeds :math:`0.1\,G_{\max}`, above which
+   the correction becomes unreliable.
+
+   References:
+
+   * M. T. Hossain, C. W. Macosko, G. H. McKinley and R. H. Ewoldt,
+     "Instrument stiffness
+     artifacts: avoiding bad data with operational limit lines of
+     :math:`G_{\max}` and :math:`E_{\max}`", *Rheol. Acta* **64**,
+     67–79 (2025). `doi:10.1007/s00397-024-01481-9
+     <https://doi.org/10.1007/s00397-024-01481-9>`_
+   * R. E. Hudson-Kershaw, M. Das, G. H. McKinley and D. J. Curtis,
+     "σOWCh: Optimally Windowed Chirp rheometry using combined
+     motor transducer/single head rheometers", *J. Non-Newton. Fluid
+     Mech.* **333**, 105307 (2024). `doi:10.1016/j.jnnfm.2024.105307
+     <https://doi.org/10.1016/j.jnnfm.2024.105307>`_
 
 .. automodule:: hermes_rheo.transforms.owchirp_analysis
    :members: OWChirpAnalysis

@@ -1,6 +1,4 @@
-"""OWChirp analysis for transient rheological data.
-
-Optimally windowed chirp (OWCh) analysis of transient rheological data.
+"""Optimally windowed chirp (OWCh) analysis of transient rheological data.
 
 An OWCh is a strain or stress signal whose frequency sweeps exponentially
 between two bounds under a tapered window, so the linear viscoelastic
@@ -11,8 +9,17 @@ spectrum is obtained from a single short measurement [Geri2018]_.
 for measurements containing either:
 
 * an Arbitrary Wave step (chirp programmed in the TRIOS arbitrary-wave
-  generator, e.g. TA Instruments ARES-G2), or
-* a Frequency Chirp step (built-in TRIOS OWCh, e.g. ARES-G3).
+  generator; TA Instruments ARES-G2/G3, DHR and HR series), or
+* a Frequency Chirp step (built-in TRIOS OWCh; ARES-G3 and HR series).
+
+The same instrument correction is applied to both step types.
+
+Strain-controlled instruments (separate motor and transducer, e.g. ARES-G2/G3)
+are analysed from the stress and strain transforms and corrected for the
+instrument compliance. Stress-controlled instruments (combined
+motor-transducer, e.g. TA HR/DHR) are analysed from the strain-rate transform
+and corrected for instrument inertia and bearing friction
+[HudsonKershaw2024]_, then for the instrument compliance [Hossain2025]_.
 
 References
 ----------
@@ -27,6 +34,16 @@ References
    Processing*, Rheologica Acta **64**, 391--406 (2025).
    DOI: `10.1007/s00397-025-01511-0
    <https://doi.org/10.1007/s00397-025-01511-0>`_.
+.. [HudsonKershaw2024] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and
+   Curtis, D. J., *σOWCh: Optimally Windowed Chirp rheometry using combined
+   motor transducer/single head rheometers*, J. Non-Newton. Fluid Mech.
+   **333**, 105307 (2024). DOI: `10.1016/j.jnnfm.2024.105307
+   <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
+.. [Hossain2025] Hossain, M. T., Macosko, C. W., McKinley, G. H. and
+   Ewoldt, R. H., *Instrument stiffness artifacts: avoiding bad data with
+   operational limit lines of G_max and E_max*, Rheologica Acta **64**,
+   67--79 (2025). DOI: `10.1007/s00397-024-01481-9
+   <https://doi.org/10.1007/s00397-024-01481-9>`_.
 
 """
 
@@ -36,6 +53,7 @@ import copy
 import logging
 import math
 import re
+import warnings
 from typing import Any
 
 import numpy as np
@@ -54,6 +72,17 @@ _UNIT_PREFIXES: dict[str, float] = {
     "k": 1e3,
     "M": 1e6,
 }
+
+
+#: Accepted values of ``OWChirpAnalysis(control_mode=...)``.
+_CONTROL_MODES = ("auto", "stress", "strain")
+
+#: Newton-metres per gram-force centimetre (older TRIOS stress constants are in Pa/g.cm).
+_NM_PER_GCM = 9.80665e-5
+
+#: Hossain et al. (2025) credibility limit: measured moduli above this fraction of
+#: G_max are dominated by the instrument compliance.
+_G_MAX_FRACTION = 0.1
 
 
 def _canonicalise_method(method_line: str) -> str:
@@ -97,8 +126,19 @@ class OWChirpAnalysis(MeasurementTransform):
 
     1. Optionally trimmed to a region of the signal (``owchirp_waiting_time``).
     2. Baseline-corrected with the filter chosen by ``filter_criterion``.
-    3. Zero-padded and Fourier-transformed to give the complex modulus
-       :math:`G^{*}(\\omega) = \\tilde{\\sigma}(\\omega) / \\tilde{\\gamma}(\\omega)`.
+    3. Zero-padded and Fourier-transformed to give the complex modulus:
+
+       * strain control:
+         :math:`G^{*}(\\omega) = \\tilde{\\sigma}(\\omega) / \\tilde{\\gamma}(\\omega)`
+         (:meth:`moduli_owchirp_strain_controlled`);
+       * stress control:
+         :math:`G^{*}(\\omega) = i\\omega\\,\\tilde{\\sigma}(\\omega) / \\tilde{\\dot\\gamma}(\\omega)`
+         ([3]_).
+
+       Unless ``instrument_correction=False``, the moduli are then corrected
+       with :meth:`correct_instrument_effects`: for instrument compliance under strain
+       control ([4]_), and for inertia, bearing friction ([3]_) and instrument
+       compliance under stress control.
     4. Split into :math:`G'`, :math:`G''`, :math:`|G^{*}|`, ``tan(delta)``
        and :math:`|\\eta^{*}| = |G^{*}| / \\omega`.
 
@@ -123,16 +163,42 @@ class OWChirpAnalysis(MeasurementTransform):
     filter_criterion : {"symmetry", "endpoints"}, default "endpoints"
         Criterion used by :meth:`select_best_filter_method` to choose among
         the ``tw``, ``chirp``, ``all`` and ``none`` baseline filters.
+    control_mode : {"auto", "stress", "strain"}, default "auto"
+        Analysis used for both Arbitrary Wave and Frequency Chirp steps.
+        ``"auto"`` picks the stress-controlled analysis when the instrument
+        serial number starts with one of ``_STRESS_CONTROLLED_SERIALS``
+        (TA HR/DHR) and the strain-controlled analysis otherwise;
+        ``"stress"`` and ``"strain"`` force it.
+    instrument_correction : bool, default True
+        Correct the moduli with :meth:`correct_instrument_effects`: compliance only under
+        strain control; inertia, bearing friction and compliance under stress
+        control.
 
     Notes
     -----
-    Stress-controlled instruments (TA DHR, serial numbers ``5343`` and
-    ``5332``) need the inertia-compensated analysis
-    :meth:`moduli_owchirp_stress_controlled_IC`, which is used for Frequency
-    Chirp steps because their headers carry the geometry and instrument
-    constants. Arbitrary Wave exports lack these constants, so the
-    strain-controlled analysis is always used; on a DHR, prefer the
-    Frequency Chirp step.
+    The correction uses the instrument compliance, geometry and instrument
+    inertia, bearing friction and stress constant from the TRIOS header, and
+    the strain constant recorded with the step (the ``strain constant``
+    column, computed by TRIOS from the actual gap, which can differ from the
+    nominal gap in the header). The compliance is ``Compliance`` (HR/DHR) or
+    ``Upper`` + ``Lower Compliance`` (ARES-G2/G3); inertia, friction or
+    compliance values absent from the header are taken as zero. ARES headers
+    have no bearing friction (their ``Friction Enabled`` setting is stored as
+    ``details["geometry_friction_enabled"]``) and none is needed under strain
+    control. Without a usable stress or strain constant the moduli are not
+    corrected.
+
+    The compliance limits the largest measurable modulus to
+    :math:`G_{max} = K_{stress}/(c\\,K_{strain})` [4]_. Measured moduli above
+    :math:`0.1\\,G_{max}` are dominated by the instrument and are logged as a
+    warning.
+
+    The analysis used is stored in ``details["control_mode"]``,
+    ``details["instrument_correction"]``, ``details["correction_constants"]`` (SI),
+    ``details["correction_constants_missing"]`` (header constants taken as
+    zero), ``details["instrument_compliance"]`` (:math:`1/G_{max}`, 1/Pa),
+    ``details["G_max"]`` (Pa), ``details["strain_constant"]``,
+    ``details["strain_constant_source"]`` and ``details["recorded_gap"]``.
 
     Examples
     --------
@@ -158,6 +224,16 @@ class OWChirpAnalysis(MeasurementTransform):
        Processing*, Rheologica Acta **64**, 391--406 (2025).
        DOI: `10.1007/s00397-025-01511-0
        <https://doi.org/10.1007/s00397-025-01511-0>`_.
+    .. [3] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
+       *σOWCh: Optimally Windowed Chirp rheometry using combined motor
+       transducer/single head rheometers*, J. Non-Newton. Fluid Mech.
+       **333**, 105307 (2024). DOI: `10.1016/j.jnnfm.2024.105307
+       <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
+    .. [4] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
+       *Instrument stiffness artifacts: avoiding bad data with operational
+       limit lines of G_max and E_max*, Rheologica Acta **64**, 67--79 (2025).
+       DOI: `10.1007/s00397-024-01481-9
+       <https://doi.org/10.1007/s00397-024-01481-9>`_.
     """
 
     def __init__(
@@ -165,13 +241,19 @@ class OWChirpAnalysis(MeasurementTransform):
         owchirp_waiting_time: str = "before_signal",
         cutoff_points: float = 0,
         filter_criterion: str = "endpoints",
+        control_mode: str = "auto",
+        instrument_correction: bool = True,
         *args: Any,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        if control_mode not in _CONTROL_MODES:
+            raise ValueError(f"control_mode must be one of {_CONTROL_MODES}, got {control_mode!r}.")
         self.owchirp_waiting_time = owchirp_waiting_time
         self.cutoff_points = cutoff_points
         self.filter_criterion = filter_criterion
+        self.control_mode = control_mode
+        self.instrument_correction = instrument_correction
 
     # ------------------------------------------------------------------
     # Small helpers
@@ -625,7 +707,7 @@ class OWChirpAnalysis(MeasurementTransform):
         )
 
     @staticmethod
-    def moduli_owchirp_stress_controlled_IC(
+    def moduli_owchirp_stress_controlled_corrected(
         time: np.ndarray,
         strain: np.ndarray,
         stress: np.ndarray,
@@ -640,21 +722,21 @@ class OWChirpAnalysis(MeasurementTransform):
     ) -> tuple[np.ndarray, ...]:
         r"""Inertia- and compliance-corrected stress-controlled OWChirp moduli.
 
-        For stress-controlled instruments (e.g. TA DHR series), the moduli are
-        obtained from the strain-rate transform and corrected for inertia,
-        bearing friction and geometry compliance:
+        For stress-controlled instruments (e.g. TA HR/DHR series), the moduli
+        are obtained from the strain-rate transform [1]_
 
         .. math::
 
-           K_{stiff}(\omega) = \frac{\tilde{\sigma}(\omega)}{\tilde{\dot{\gamma}}(\omega)}
-                              \cdot j\omega \cdot \frac{K_{strain}}{K_{stress}}
+           G^{*}_{raw}(\omega) = i\omega\,
+              \frac{\tilde{\sigma}(\omega)}{\tilde{\dot{\gamma}}(\omega)}
 
-           K'_{el} = \operatorname{Re}(K_{stiff}) + I\omega^{2}, \quad
-           K'_{visc} = \operatorname{Im}(K_{stiff}) - \mu \omega
+        and corrected for inertia, bearing friction and instrument compliance
+        with :meth:`correct_instrument_effects`.
 
-           G'(\omega) = \frac{K_{stress}}{K_{strain}}
-              \cdot \frac{K'_{el}(1 - c K'_{el}) - c (K'_{visc})^{2}}
-                         {(1 - c K'_{el})^{2} + (c K'_{visc})^{2}}
+        The strain rate is the second-order central difference of the strain
+        (first order at the end points), as in [1]_; a forward difference
+        would lag by half a sample and shift the phase by
+        :math:`\omega\Delta t/2`.
 
         Parameters
         ----------
@@ -687,9 +769,12 @@ class OWChirpAnalysis(MeasurementTransform):
 
         References
         ----------
-        Implementation follows the OWChirp method of Geri et al. (2018) and Perego et al. (2025).
+        .. [1] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
+           J. Non-Newton. Fluid Mech. **333**, 105307 (2024).
+           DOI: `10.1016/j.jnnfm.2024.105307
+           <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
         """
-        strain_rate = np.diff(strain) / np.diff(time)
+        strain_rate = np.gradient(strain, time)
 
         f1 = om1 / (2 * np.pi)
         f2 = om2 / (2 * np.pi)
@@ -719,29 +804,12 @@ class OWChirpAnalysis(MeasurementTransform):
         l1 = len(upper_frequency)
         l2 = len(lower_frequency)
 
-        stiffness = (
-            (shifted_stress[int(n / 2) :] / shifted_strain_rate[int(n / 2) :])
-            * (1j * frequency_range * 2 * np.pi)
-            * K_strain
-            / K_stress
+        raw_modulus = (shifted_stress[int(n / 2) :] / shifted_strain_rate[int(n / 2) :]) * (
+            1j * frequency_range * 2 * np.pi
         )
-
-        elastic_stiffness = np.real(stiffness) + I * (frequency_range * 2 * np.pi) ** 2
-        loss_stiffness = np.imag(stiffness) - mu * (frequency_range * 2 * np.pi)
-
-        elastic_modulus = (
-            (K_stress / K_strain)
-            * (elastic_stiffness * (1 - c * elastic_stiffness) - c * loss_stiffness**2)
-            / ((1 - c * elastic_stiffness) ** 2 + (c * loss_stiffness) ** 2)
+        elastic_modulus_final, loss_modulus_final = OWChirpAnalysis.correct_instrument_effects(
+            frequency, raw_modulus[l1 - l2 : l1], K_stress, K_strain, I, c, mu
         )
-        loss_modulus = (
-            (K_stress / K_strain)
-            * loss_stiffness
-            / ((1 - c * elastic_stiffness) ** 2 + (c * loss_stiffness) ** 2)
-        )
-
-        elastic_modulus_final = elastic_modulus[l1 - l2 : l1]
-        loss_modulus_final = loss_modulus[l1 - l2 : l1]
         complex_modulus = (elastic_modulus_final**2 + loss_modulus_final**2) ** 0.5
         complex_viscosity = complex_modulus / frequency
 
@@ -763,6 +831,164 @@ class OWChirpAnalysis(MeasurementTransform):
             complex_modulus,
             complex_viscosity,
         )
+
+    @staticmethod
+    def moduli_owchirp_stress_controlled_IC(*args: Any, **kwargs: Any) -> tuple[np.ndarray, ...]:
+        """Deprecated alias of :meth:`moduli_owchirp_stress_controlled_corrected`."""
+        warnings.warn(
+            "moduli_owchirp_stress_controlled_IC is deprecated; use "
+            "moduli_owchirp_stress_controlled_corrected.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return OWChirpAnalysis.moduli_owchirp_stress_controlled_corrected(*args, **kwargs)
+
+    @staticmethod
+    def moduli_owchirp_strain_controlled_corrected(
+        strain: np.ndarray,
+        stress: np.ndarray,
+        fs: float,
+        om1: float,
+        om2: float,
+        K_stress: float,
+        K_strain: float,
+        c: float,
+    ) -> tuple[np.ndarray, ...]:
+        r"""Compliance-corrected strain-controlled OWChirp moduli.
+
+        The measured modulus
+        :math:`G^{*}_{m} = \tilde{\sigma}(\omega)/\tilde{\gamma}(\omega)` from
+        :meth:`moduli_owchirp_strain_controlled` is corrected for the
+        instrument compliance with :meth:`correct_instrument_effects` [1]_. Inertia and
+        bearing friction are not corrected: on a separate motor-transducer
+        instrument (ARES-G2/G3) the transducer is held stationary, so neither
+        enters the measured torque.
+
+        Parameters
+        ----------
+        strain, stress : np.ndarray
+            Baseline-corrected strain (unitless) and stress (Pa).
+        fs : float
+            Sampling frequency (Hz).
+        om1, om2 : float
+            Angular-frequency band (rad/s).
+        K_stress, K_strain, c : float
+            See :meth:`correct_instrument_effects`.
+
+        Returns
+        -------
+        frequency, strain_final, stress_final : np.ndarray
+        elastic_modulus_final, loss_modulus_final : np.ndarray
+        complex_modulus, complex_viscosity : np.ndarray
+
+        References
+        ----------
+        .. [1] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
+           *Instrument stiffness artifacts: avoiding bad data with operational
+           limit lines of G_max and E_max*, Rheol. Acta **64**, 67--79 (2025).
+           DOI: `10.1007/s00397-024-01481-9
+           <https://doi.org/10.1007/s00397-024-01481-9>`_.
+        """
+        frequency, strain_final, stress_final, _, _, raw_modulus = (
+            OWChirpAnalysis.moduli_owchirp_strain_controlled(strain, stress, fs, om1, om2)
+        )
+        storage, loss = OWChirpAnalysis.correct_instrument_effects(
+            frequency, raw_modulus, K_stress, K_strain, 0.0, c, 0.0
+        )
+        complex_modulus = np.sqrt(storage**2 + loss**2)
+        return (
+            frequency,
+            strain_final,
+            stress_final,
+            storage,
+            loss,
+            complex_modulus,
+            complex_modulus / frequency,
+        )
+
+    @staticmethod
+    def correct_instrument_effects(
+        omega: np.ndarray,
+        raw_modulus: np.ndarray,
+        K_stress: float,
+        K_strain: float,
+        I: float,
+        c: float,
+        mu: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""Correct a measured modulus for inertia, bearing friction and compliance.
+
+        Inertia and friction are removed first, in stiffness units
+        :math:`K = G^{*}_{raw} K_{strain}/K_{stress}` [1]_:
+
+        .. math::
+
+           G'_{m} = \frac{K_{stress}}{K_{strain}}
+                    \left(\operatorname{Re}K + I\omega^{2}\right), \quad
+           G''_{m} = \frac{K_{stress}}{K_{strain}}
+                     \left(\operatorname{Im}K - \mu\omega\right)
+
+        The instrument compliance :math:`c` acts in series with the sample,
+        which caps the measurable modulus at
+        :math:`G_{max} = K_{stress}/(c\,K_{strain})`. The correction subtracts
+        the instrument compliance :math:`1/G_{max}` from the measured storage
+        compliance, :math:`J'_{c} = J'_{m} - 1/G_{max}` with :math:`J''`
+        unchanged, i.e. Eqs. 8--9 of Hossain *et al.* [2]_:
+
+        .. math::
+
+           G'_{c} = \frac{G'_{m}(1 - G'_{m}/G_{max}) - G''^{2}_{m}/G_{max}}
+                         {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}, \quad
+           G''_{c} = \frac{G''_{m}}
+                          {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}
+
+        The correction is reliable only while :math:`G'_{m}` and :math:`G''_{m}`
+        stay below about :math:`0.1\,G_{max}` [2]_. With ``I = c = mu = 0`` the
+        measured moduli are returned.
+
+        Parameters
+        ----------
+        omega : np.ndarray
+            Angular frequency (rad/s).
+        raw_modulus : np.ndarray
+            Measured complex modulus (Pa).
+        K_stress : float
+            Geometry stress constant (Pa/(N.m)).
+        K_strain : float
+            Geometry strain constant (1/rad).
+        I : float
+            Inertia (instrument + geometry, N.m.s²).
+        c : float
+            Instrument compliance (rad/(N.m)).
+        mu : float
+            Bearing friction (N.m.s/rad).
+
+        Returns
+        -------
+        storage_modulus, loss_modulus : np.ndarray
+            Corrected :math:`G'` and :math:`G''` (Pa).
+
+        References
+        ----------
+        .. [1] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
+           J. Non-Newton. Fluid Mech. **333**, 105307 (2024).
+           DOI: `10.1016/j.jnnfm.2024.105307
+           <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
+        .. [2] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
+           Rheol. Acta **64**, 67--79 (2025).
+           DOI: `10.1007/s00397-024-01481-9
+           <https://doi.org/10.1007/s00397-024-01481-9>`_.
+        """
+        omega = np.asarray(omega, dtype=float)
+        stiffness = np.asarray(raw_modulus) * K_strain / K_stress
+        elastic = stiffness.real + I * omega**2
+        viscous = stiffness.imag - mu * omega
+        denominator = (1 - c * elastic) ** 2 + (c * viscous) ** 2
+        storage = (
+            (K_stress / K_strain) * (elastic * (1 - c * elastic) - c * viscous**2) / denominator
+        )
+        loss = (K_stress / K_strain) * viscous / denominator
+        return storage, loss
 
     # ------------------------------------------------------------------
     # Frequency Chirp parameter extraction (structured + legacy fallback)
@@ -883,18 +1109,27 @@ class OWChirpAnalysis(MeasurementTransform):
         m_freq = re.search(
             r"Frequency\s*([\d.,]+)\s*Hz\s*to\s*([\d.,]+)\s*Hz", blob, flags=re.IGNORECASE
         )
+        m_angular = re.search(
+            r"Angular\s*frequency\s*([\d.,]+)\s*rad/s\s*to\s*([\d.,]+)\s*rad/s",
+            blob,
+            flags=re.IGNORECASE,
+        )
         m_taper = re.search(r"Tapering\s*parameter\s*%?\s*([\d.,]+)", blob, flags=re.IGNORECASE)
         m_fs = re.search(r"\(([\d.,]+)\s*points/s\s*approximately\)", blob, flags=re.IGNORECASE)
 
-        if not (m_baseline and m_len and m_freq):
+        if not (m_baseline and m_len and (m_freq or m_angular)):
             raise ValueError(
                 "Could not parse Frequency Chirp metadata (Baseline time / chirp length / frequency range)."
             )
 
         waiting_time = _to_float(m_baseline.group(1))
         chirp_length = _to_float(m_len.group(1))
-        f_lo_hz = _to_float(m_freq.group(1))
-        f_hi_hz = _to_float(m_freq.group(2))
+        if m_freq:
+            f_lo_hz = _to_float(m_freq.group(1))
+            f_hi_hz = _to_float(m_freq.group(2))
+        else:
+            f_lo_hz = _to_float(m_angular.group(1)) / (2 * np.pi)
+            f_hi_hz = _to_float(m_angular.group(2)) / (2 * np.pi)
         tapering_percent = _to_float(m_taper.group(1)) if m_taper else float("nan")
         fs = _to_float(m_fs.group(1)) if m_fs else float("nan")
 
@@ -959,9 +1194,186 @@ class OWChirpAnalysis(MeasurementTransform):
     # Dispatch
     # ------------------------------------------------------------------
 
-    #: TA rheometer serial numbers whose OWChirp analysis must use the
-    #: inertia-compensated stress-controlled variant.
-    _STRESS_CONTROLLED_SERIALS = frozenset({"5343", "5332"})
+    #: Serial-number prefixes of TA combined motor-transducer (stress-controlled)
+    #: rheometers; used when ``control_mode="auto"``.
+    _STRESS_CONTROLLED_SERIALS = frozenset({"5343", "5332", "5333", "0850"})
+
+    def _is_stress_controlled(self, target: Any) -> bool:
+        """Return whether *target* is analysed with the stress-controlled method."""
+        if self.control_mode != "auto":
+            return self.control_mode == "stress"
+        serial = str(target.details.get("instrument_serial_number") or "")
+        return serial.startswith(tuple(self._STRESS_CONTROLLED_SERIALS))
+
+    @classmethod
+    def _correction_constants(cls, target: Any, dataset: Any) -> dict[str, Any]:
+        """Constants for the inertia, friction and compliance correction of one step.
+
+        Geometry and instrument constants come from the TRIOS header. The
+        strain constant is the median of the ``strain constant`` column
+        recorded with the step (it reflects the actual gap), falling back to
+        the header value when that column is missing. Missing inertia,
+        friction or compliance values are taken as zero; the compliance is
+        ``Compliance`` or, when absent (ARES-G2/G3), ``Upper Compliance`` +
+        ``Lower Compliance``. The friction is the HR/DHR ``Friction`` value; ARES
+        headers have none (their ``Friction Enabled`` setting is read as
+        ``geometry_friction_enabled``).
+
+        Parameters
+        ----------
+        target : Measurement
+            The measurement whose ``details`` hold the header constants.
+        dataset : OneDimensionalCompositeDataset
+            The raw time-domain dataset of the step.
+
+        Returns
+        -------
+        dict
+            ``K_stress``, ``K_strain``, ``I``, ``c`` and ``mu`` in SI units,
+            plus ``valid`` (both geometry constants usable),
+            ``missing`` (header constants taken as zero),
+            ``strain_constant_source`` (``"recorded"`` or ``"header"``) and
+            ``recorded_gap`` (median of the ``gap`` column, or NaN).
+        """
+        details = target.details
+        parse = cls.parse_value_with_prefix
+
+        def value(key: str) -> float:
+            return parse(details.get(key)) if details.get(key) is not None else float("nan")
+
+        stress_text = details.get("geometry_stress_constant")
+        k_stress = parse(stress_text)
+        if isinstance(stress_text, str) and "g.cm" in stress_text:
+            k_stress /= _NM_PER_GCM
+
+        columns = dict(zip(dataset.data_array_names, dataset.data_arrays))
+        recorded = np.asarray(columns.get("strain constant", []), dtype=float)
+        recorded = recorded[np.isfinite(recorded) & (recorded > 0)]
+        if recorded.size:
+            k_strain, source = float(np.median(recorded)), "recorded"
+        else:
+            k_strain, source = value("geometry_strain_constant"), "header"
+
+        gap = np.asarray(columns.get("gap", []), dtype=float)
+        gap = gap[np.isfinite(gap)]
+        recorded_gap = float(np.median(gap)) if gap.size else float("nan")
+
+        compliance = value("geometry_compliance")
+        if not np.isfinite(compliance):
+            parts = [value("geometry_upper_compliance"), value("geometry_lower_compliance")]
+            parts = [x for x in parts if np.isfinite(x)]
+            compliance = sum(parts) if parts else float("nan")
+        friction = parse(details.get("geometry_friction"))
+        terms = {
+            "geometry_inertia": value("geometry_inertia"),
+            "instrument_inertia": value("instrument_inertia"),
+            "geometry_compliance": compliance,
+            "geometry_friction": friction,
+        }
+        missing = [k for k, v in terms.items() if not np.isfinite(v)]
+        terms = {k: (v if np.isfinite(v) else 0.0) for k, v in terms.items()}
+
+        return {
+            "K_stress": k_stress,
+            "K_strain": k_strain,
+            "I": terms["geometry_inertia"] + terms["instrument_inertia"],
+            "c": terms["geometry_compliance"],
+            "mu": terms["geometry_friction"],
+            "valid": bool(np.isfinite(k_stress) and np.isfinite(k_strain))
+            and k_stress > 0
+            and k_strain > 0,
+            "missing": missing,
+            "strain_constant_source": source,
+            "recorded_gap": recorded_gap,
+        }
+
+    def _compute_moduli(
+        self,
+        target: Any,
+        dataset: Any,
+        time: np.ndarray,
+        strain: np.ndarray,
+        stress: np.ndarray,
+        fs: float,
+        om1: float,
+        om2: float,
+    ) -> tuple[np.ndarray, ...]:
+        """Run the stress- or strain-controlled analysis and record what was used.
+
+        Strain control is corrected for compliance only: the transducer is held
+        stationary, so motor inertia and bearing friction do not enter the
+        measured torque. Stress control is corrected for inertia and friction,
+        then compliance.
+        """
+        stress_controlled = self._is_stress_controlled(target)
+        mode = "stress" if stress_controlled else "strain"
+        k = self._correction_constants(target, dataset)
+        if not stress_controlled:
+            k["I"] = k["mu"] = 0.0
+            k["missing"] = [m for m in k["missing"] if m == "geometry_compliance"]
+        corrected = self.instrument_correction and k["valid"]
+        if self.instrument_correction and not k["valid"]:
+            log = _logger.warning if stress_controlled else _logger.info
+            log(
+                "%s-controlled analysis: stress/strain constants unavailable (K_stress=%r, "
+                "K_strain=%r); moduli are not corrected.",
+                mode.capitalize(),
+                k["K_stress"],
+                k["K_strain"],
+            )
+        elif corrected and k["missing"]:
+            _logger.debug(
+                "%s-controlled correction: %s not in the TRIOS header, taken as zero.",
+                mode.capitalize(),
+                ", ".join(k["missing"]),
+            )
+        if corrected:
+            constants = (k["K_stress"], k["K_strain"], k["I"], k["c"], k["mu"])
+        else:
+            constants = (1.0, 1.0, 0.0, 0.0, 0.0)
+
+        if stress_controlled:
+            result = self.moduli_owchirp_stress_controlled_corrected(
+                time, strain, stress, fs, om1, om2, *constants
+            )
+        else:
+            result = self.moduli_owchirp_strain_controlled_corrected(
+                strain, stress, fs, om1, om2, constants[0], constants[1], constants[3]
+            )
+        frequency, strain_ft, stress_ft, storage, loss, _, _ = result
+
+        compliance_j = constants[3] * constants[1] / constants[0] if corrected else 0.0
+        g_max = 1 / compliance_j if compliance_j > 0 else float("inf")
+        if np.isfinite(g_max) and frequency.size:
+            measured = 1 / (1 / (storage + 1j * loss) + compliance_j)
+            beyond = np.maximum(measured.real, measured.imag) > _G_MAX_FRACTION * g_max
+            if beyond.any():
+                _logger.warning(
+                    "%s: measured moduli exceed %.0f%% of G_max = %.3g Pa at %d of %d "
+                    "frequencies (%.3g-%.3g rad/s); the compliance correction is "
+                    "unreliable there (Hossain et al. 2025).",
+                    target.conditions.get("method", "OWChirp step"),
+                    100 * _G_MAX_FRACTION,
+                    g_max,
+                    int(beyond.sum()),
+                    beyond.size,
+                    frequency[beyond].min(),
+                    frequency[beyond].max(),
+                )
+
+        target.add_detail("control_mode", mode)
+        target.add_detail("instrument_correction", corrected)
+        target.add_detail("strain_constant", k["K_strain"])
+        target.add_detail("strain_constant_source", k["strain_constant_source"])
+        target.add_detail("recorded_gap", k["recorded_gap"])
+        target.add_detail(
+            "correction_constants",
+            dict(zip(("K_stress", "K_strain", "I", "c", "mu"), constants)) if corrected else None,
+        )
+        target.add_detail("correction_constants_missing", k["missing"] if corrected else None)
+        target.add_detail("instrument_compliance", compliance_j if corrected else None)
+        target.add_detail("G_max", g_max if corrected else None)
+        return frequency, strain_ft, stress_ft, storage, loss, storage + 1j * loss
 
     def _apply(self, target: Any, **kwargs: Any) -> Any:
         """Analyse Arbitrary Wave and Frequency Chirp steps; return others unchanged."""
@@ -981,15 +1393,10 @@ class OWChirpAnalysis(MeasurementTransform):
 
     def _apply_arbitrary_wave(self, target: Any, method_raw: str) -> Any:
         """Analyse an Arbitrary Wave step using the wave definition in ``details``."""
-        method_key = method_raw.split("\t")[-1].replace(" Repeat", "")
-        if "Arbitrary Wave" in method_key:
-            try:
-                wave_number = int(method_key.split("-")[-1].strip())
-                if wave_number > 1:
-                    # Later repeats reuse the first step's wave definition.
-                    method_key = "Arbitrary Wave - 1"
-            except Exception:
-                pass
+        method_key = method_raw.split("\t")[-1].replace(" Repeat", "").strip()
+        if method_key not in target.details and "Arbitrary Wave - 1" in target.details:
+            # Repeated steps without their own definition reuse the first one.
+            method_key = "Arbitrary Wave - 1"
 
         if method_key not in target.details:
             serial = target.details.get("instrument_serial_number")
@@ -998,7 +1405,7 @@ class OWChirpAnalysis(MeasurementTransform):
                 f"{method_key!r} was not extracted by the reader.  This "
                 f"usually means the instrument serial number is missing or "
                 f"unrecognised (got {serial!r}); supported prefixes are "
-                f"5343/5332/5333 (DHR), 4020/4010 (ARES-G2), 4060 "
+                f"5343/5332/5333 (HR/DHR), 4020/4010 (ARES-G2), 4060 "
                 f"(ARES-G3) and 0850 (Discovery HR).  Non-OWChirp "
                 f"measurements are unaffected by this."
             )
@@ -1038,22 +1445,16 @@ class OWChirpAnalysis(MeasurementTransform):
         )
 
         if self.owchirp_waiting_time == "before_signal":
-            strain_filtered_tw = strain_filtered[time > waiting_time]
-            stress_filtered_tw = stress_filtered[time > waiting_time]
+            mask = time > waiting_time
         elif self.owchirp_waiting_time == "after_signal":
             signal_end_time = oscillation_period
             signal_start_time = time[0] + 0.1
             mask = (time > signal_start_time) & (time < signal_end_time)
-            strain_filtered_tw = strain_filtered[mask]
-            stress_filtered_tw = stress_filtered[mask]
         else:
-            strain_filtered_tw = strain_filtered
-            stress_filtered_tw = stress_filtered
+            mask = slice(None)
 
         strain_rate = np.gradient(strain_filtered, time)
 
-        # Arbitrary Wave files lack the geometry/inertia constants needed for the
-        # inertia-compensated variant, so the strain-controlled path is always used.
         (
             frequency_radians,
             fourier_transform_strain,
@@ -1061,22 +1462,16 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
-        ) = self.moduli_owchirp_strain_controlled(
-            strain_filtered_tw,
-            stress_filtered_tw,
+        ) = self._compute_moduli(
+            target,
+            original_dataset,
+            time[mask],
+            strain_filtered[mask],
+            stress_filtered[mask],
             sampling_frequency,
             initial_frequency,
             final_frequency,
         )
-        if target.details.get("instrument_serial_number", "").startswith(
-            tuple(self._STRESS_CONTROLLED_SERIALS)
-        ):
-            _logger.info(
-                "Arbitrary Wave step on stress-controlled instrument (serial "
-                "%r): using strain-controlled OWChirp moduli. For inertia "
-                "compensation switch to the Frequency Chirp macro.",
-                target.details.get("instrument_serial_number"),
-            )
 
         target.datasets = self._build_output_datasets(
             original_dataset,
@@ -1184,14 +1579,6 @@ class OWChirpAnalysis(MeasurementTransform):
         tapering_parameter = params["tapering_parameter"] / 100
         sampling_frequency = params["sampling_frequency"]
 
-        c = self.parse_value_with_prefix(params.get("geometry_compliance"))
-        I_g = self.parse_value_with_prefix(params.get("geometry_inertia"))
-        mu = self.parse_value_with_prefix(params.get("geometry_friction"))
-        K_stress = self.parse_value_with_prefix(params.get("geometry_stress_constant"))
-        I_m = self.parse_value_with_prefix(params.get("instrument_inertia"))
-        K_strain = self.parse_value_with_prefix(params.get("geometry_strain_constant"))
-        I = I_g + I_m
-
         original_dataset = target.datasets[0]
         time, strain, stress, _ = self.prepare_owchirp_data(
             original_dataset,
@@ -1201,6 +1588,8 @@ class OWChirpAnalysis(MeasurementTransform):
             "temperature",
             self.cutoff_points,
         )
+        if not np.isfinite(sampling_frequency):
+            sampling_frequency = float(round(1 / np.median(np.diff(time))))
         strain_filtered, filter_used_strain = self.select_best_filter_method(
             waiting_time,
             time,
@@ -1228,14 +1617,8 @@ class OWChirpAnalysis(MeasurementTransform):
         else:  # 'all_signal'
             mask = slice(None)
 
-        time_tw = time[mask]
-        strain_filtered_tw = strain_filtered[mask]
-        stress_filtered_tw = stress_filtered[mask]
-
         strain_rate = np.gradient(strain_filtered, time)
 
-        # Frequency Chirp exports carry the geometry/instrument constants, so the
-        # inertia-compensated variant is always used.
         (
             frequency_radians,
             fourier_transform_strain,
@@ -1243,19 +1626,15 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
-            _,
-        ) = self.moduli_owchirp_stress_controlled_IC(
-            time_tw,
-            strain_filtered_tw,
-            stress_filtered_tw,
+        ) = self._compute_moduli(
+            target,
+            original_dataset,
+            time[mask],
+            strain_filtered[mask],
+            stress_filtered[mask],
             sampling_frequency,
             initial_frequency,
             final_frequency,
-            K_stress,
-            K_strain,
-            I,
-            c,
-            mu,
         )
 
         target.datasets = self._build_output_datasets(
