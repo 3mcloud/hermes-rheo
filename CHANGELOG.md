@@ -35,6 +35,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tests/fileio/test_data`: anonymised ARES-G3 (Arbitrary Wave, Frequency
   Chirp, Frequency sweep) and ARES-G2 (Frequency sweep, Arbitrary Wave)
   compliance fixtures.
+- `RecoveryRheology(method="step")`: total, unrecoverable and recoverable
+  strain rates with respect to experimental time, appended to the step
+  results (`recov_anal_data` columns 6-8, the "step results" dataset and the
+  Excel export). `plot_step_results(quantity="rate")` plots them.
 
 ### Changed
 - Arbitrary Wave steps on stress-controlled instruments (TA HR/DHR) are now
@@ -58,6 +62,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   step (`strain constant` column, from the actual gap) instead of the header
   value for the nominal gap.
 
+### Removed
+- `RecoveryRheology`: the `strain_shift_state` parameter. The half-period
+  loop is always built from the unshifted pair-averaged strains.
+
 ### Fixed
 - `OWChirpAnalysis.moduli_owchirp_stress_controlled_corrected`: the strain rate is a
   central difference instead of a forward difference, which lagged half a
@@ -80,6 +88,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `TriosRheoReader`: Arbitrary Wave definitions are keyed by the data-step
   names (e.g. `Arbitrary Wave - 2` after `Frequency - 1`), so
   `details["strain_applied"]` is correct when other steps precede them.
+- `RecoveryRheologyResult.plot_transient` measures the recovered strain from
+  the end of the deformation, γ_rec(t_r) = γ_tot(t_exp) − γ(t_r), instead
+  of from the first recovery point, so the instantaneous recoil is included
+  and the recovery time starts at the end of the deformation.
 
 ## [2.0.0]
 
