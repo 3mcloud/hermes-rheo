@@ -33,7 +33,8 @@ def test_ares_g3_owchirp_metadata(datadir):
     assert details["geometry_name"] == "8.0mm parallel plate,  Stainless steel - G3"
     assert details["geometry_upper_compliance"] == "0.705 mrad/N.m"
     assert details["geometry_lower_compliance"] == "0.705 mrad/N.m"
-    assert details["geometry_friction"] == 1.065
+    assert details["geometry_friction_enabled"] == 1.065
+    assert "geometry_friction" not in details
 
     # Disabled waves 5 and 6 are dropped; the variable A is substituted.
     wave = details["Arbitrary Wave - 1"]

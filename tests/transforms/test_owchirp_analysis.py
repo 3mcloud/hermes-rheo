@@ -168,7 +168,7 @@ def test_hr30_stress_controlled_chirps_match_correlated(datadir):
 
     for m in (aw, fc):
         assert m.details["control_mode"] == "stress"
-        assert m.details["inertia_correction"] is True
+        assert m.details["instrument_correction"] is True
         assert m.details["strain_constant_source"] == "recorded"
         # Ran at ~0.97 mm instead of the 1.5 mm header gap: Kγ = R/h = 4 mm / 0.97 mm.
         np.testing.assert_allclose(m.details["recorded_gap"], 0.97, atol=0.005)
@@ -191,17 +191,17 @@ def test_control_mode_overrides_serial_number(datadir):
     aw, fc, _ = OWChirpAnalysis(control_mode="strain")(mset).measurements
     for m in (aw, fc):
         assert m.details["control_mode"] == "strain"
-        assert m.details["inertia_correction"] is True
+        assert m.details["instrument_correction"] is True
         constants = m.details["correction_constants"]
         assert constants["I"] == constants["mu"] == 0.0
         assert constants["c"] > 0
 
 
-def test_inertia_correction_false_returns_plain_strain_controlled_moduli(datadir):
-    """With ``inertia_correction=False`` the strain-controlled moduli are σ̃/γ̃."""
+def test_instrument_correction_false_returns_plain_strain_controlled_moduli(datadir):
+    """With ``instrument_correction=False`` the strain-controlled moduli are σ̃/γ̃."""
     mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
-    aw = OWChirpAnalysis(control_mode="strain", inertia_correction=False)(mset).measurements[0]
-    assert aw.details["inertia_correction"] is False
+    aw = OWChirpAnalysis(control_mode="strain", instrument_correction=False)(mset).measurements[0]
+    assert aw.details["instrument_correction"] is False
     assert aw.details["correction_constants"] is None
 
     t = _columns(aw.datasets[1])
@@ -218,8 +218,8 @@ def test_inertia_correction_false_returns_plain_strain_controlled_moduli(datadir
     np.testing.assert_allclose(result["loss modulus"], gpp)
 
 
-def test_correct_moduli_inverts_compliance_inertia_and_friction():
-    """``correct_moduli`` recovers G* from the modulus seen through a compliant, inertial system."""
+def test_correct_instrument_effects_inverts_compliance_inertia_and_friction():
+    """``correct_instrument_effects`` recovers G* from the modulus seen through a compliant, inertial system."""
     omega = np.logspace(-1, 2, 50)
     g_true = 2e6 * (1j * omega * 0.1) / (1 + 1j * omega * 0.1) + 1e6
     K_stress, K_strain, inertia, compliance, friction = 9.947e6, 4.19, 4.4e-6, 5.18e-3, 2.8e-7
@@ -228,27 +228,26 @@ def test_correct_moduli_inverts_compliance_inertia_and_friction():
     observed = through_compliance - inertia * omega**2 + 1j * friction * omega
     raw = observed * K_stress / K_strain
 
-    gp, gpp = OWChirpAnalysis.correct_moduli(
+    gp, gpp = OWChirpAnalysis.correct_instrument_effects(
         omega, raw, K_stress, K_strain, inertia, compliance, friction
     )
     np.testing.assert_allclose(gp, g_true.real, rtol=1e-10)
     np.testing.assert_allclose(gpp, g_true.imag, rtol=1e-10)
 
 
-def test_correct_moduli_is_hossain_gmax_correction():
-    """Without inertia and friction, ``correct_moduli`` is Eqs. 8-9 of Hossain et al. (2025)."""
+def test_correct_instrument_effects_is_hossain_compliance_correction():
+    """Without inertia and friction: J'c = J'm - c K_strain/K_stress, J''c = J''m (Hossain 2025)."""
     omega = np.logspace(-1, 2, 20)
     measured = (3e7 + 1e7j) * np.linspace(1, 4, omega.size)
     K_stress, K_strain, c = 9947180.0, 1.02, 1.41e-3
-    g_max = K_stress / (c * K_strain)
-    gp_m, gpp_m = measured.real, measured.imag
-    denominator = (1 - gp_m / g_max) ** 2 + (gpp_m / g_max) ** 2
+    # 1/G* = J' - iJ'', so subtracting a real compliance only changes J'.
+    expected = 1 / (1 / measured - c * K_strain / K_stress)
 
-    gp, gpp = OWChirpAnalysis.correct_moduli(omega, measured, K_stress, K_strain, 0.0, c, 0.0)
-    np.testing.assert_allclose(
-        gp, (gp_m * (1 - gp_m / g_max) - gpp_m**2 / g_max) / denominator, rtol=1e-12
+    gp, gpp = OWChirpAnalysis.correct_instrument_effects(
+        omega, measured, K_stress, K_strain, 0.0, c, 0.0
     )
-    np.testing.assert_allclose(gpp, gpp_m / denominator, rtol=1e-12)
+    np.testing.assert_allclose(gp, expected.real, rtol=1e-12)
+    np.testing.assert_allclose(gpp, expected.imag, rtol=1e-12)
 
 
 ARES_G3_FILE = "test_aresg3_trios_aw_freq_chirp_frequency.txt"
@@ -301,12 +300,12 @@ def test_frequency_chirp_sampling_rate_from_data(datadir):
 
 
 def test_ares_friction_is_metadata_only(datadir):
-    """The unitless ARES ``Friction Enabled`` value is kept but never used as a friction."""
+    """The ARES ``Friction Enabled`` setting is kept but never used as a friction."""
     mset = TriosRheoReader().data_from_filepath(
         datadir / ARES_G2_FILE, create_composite_datasets=True
     )
     m = mset.measurements[1]
-    assert m.details["geometry_friction"] == 1.065
+    assert m.details["geometry_friction_enabled"] == 1.065
     k = OWChirpAnalysis._correction_constants(m, m.datasets[0])
     assert k["mu"] == 0.0
     assert "geometry_friction" in k["missing"]
@@ -334,7 +333,7 @@ def test_strain_controlled_ic_without_constants_equals_plain_analysis():
     rng = np.random.default_rng(0)
     strain, stress = rng.normal(size=2000), rng.normal(size=2000)
     plain = OWChirpAnalysis.moduli_owchirp_strain_controlled(strain, stress, 500.0, 1.0, 50.0)
-    ic = OWChirpAnalysis.moduli_owchirp_strain_controlled_IC(
+    ic = OWChirpAnalysis.moduli_owchirp_strain_controlled_corrected(
         strain, stress, 500.0, 1.0, 50.0, K_stress=1.0, K_strain=1.0, c=0.0
     )
     np.testing.assert_allclose(ic[3], plain[3])
@@ -366,12 +365,18 @@ def test_stress_controlled_strain_rate_has_no_phase_lag(fs):
     omega_n = 2 * np.pi * np.fft.rfftfreq(n, 1 / fs)
     stress = np.fft.irfft(np.fft.rfft(strain, n) * (G + 1j * eta * omega_n), n)[: strain.size]
 
-    omega, _, _, gp, gpp, _, _ = OWChirpAnalysis.moduli_owchirp_stress_controlled_IC(
+    omega, _, _, gp, gpp, _, _ = OWChirpAnalysis.moduli_owchirp_stress_controlled_corrected(
         t, strain, stress, fs, w0, w1, K_stress=1.0, K_strain=1.0, I=0.0, c=0.0, mu=0.0
     )
     band = (omega > 2) & (omega < 50)
     delta = np.degrees(np.arctan2(gpp[band], gp[band]))
     np.testing.assert_allclose(delta, np.degrees(np.arctan(eta * omega[band] / G)), atol=0.2)
+
+    with pytest.deprecated_call():
+        legacy = OWChirpAnalysis.moduli_owchirp_stress_controlled_IC(
+            t, strain, stress, fs, w0, w1, K_stress=1.0, K_strain=1.0, I=0.0, c=0.0, mu=0.0
+        )
+    np.testing.assert_array_equal(legacy[3], gp)
 
 
 def test_arbitrary_wave_uses_each_steps_own_definition(datadir):
