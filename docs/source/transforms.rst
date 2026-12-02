@@ -66,11 +66,10 @@ Perego (2025) [#ref-Perego2025]_.
 
    .. math::
 
-      G'_{c} = \frac{G'_{m}\,(1 - G'_{m}/G_{\max}) - G''^{2}_{m}/G_{\max}}
-                     {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}},
-      \qquad
-      G''_{c} = \frac{G''_{m}}
-                      {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}.
+      G'_{c} &= \frac{G'_{m}\,(1 - G'_{m}/G_{\max}) - G''^{2}_{m}/G_{\max}}
+                      {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}, \\
+      G''_{c} &= \frac{G''_{m}}
+                       {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}.
 
    ``G_max`` and ``instrument_compliance`` (:math:`1/G_{\max}`) are
    stored in ``details``. A warning is logged when the measured
