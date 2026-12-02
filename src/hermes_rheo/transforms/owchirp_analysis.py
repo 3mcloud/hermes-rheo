@@ -121,8 +121,9 @@ class OWChirpAnalysis(MeasurementTransform):
 
     Applies to a :class:`~piblin.data.data_collections.measurement.Measurement`
     whose ``conditions["method"]`` contains ``"Arbitrary Wave"`` or
-    ``"Frequency Chirp"`` (Geri *et al.* [1]_; Perego *et al.* [2]_). The
-    raw time-domain strain and stress are processed as follows:
+    ``"Frequency Chirp"`` (Geri *et al.* [Geri2018]_; Perego *et al.*
+    [Perego2025]_). The raw time-domain strain and stress are processed as
+    follows:
 
     1. Optionally trimmed to a region of the signal (``owchirp_waiting_time``).
     2. Baseline-corrected with the filter chosen by ``filter_criterion``.
@@ -133,12 +134,13 @@ class OWChirpAnalysis(MeasurementTransform):
          (:meth:`moduli_owchirp_strain_controlled`);
        * stress control:
          :math:`G^{*}(\\omega) = i\\omega\\,\\tilde{\\sigma}(\\omega) / \\tilde{\\dot\\gamma}(\\omega)`
-         ([3]_).
+         ([HudsonKershaw2024]_).
 
        Unless ``instrument_correction=False``, the moduli are then corrected
-       with :meth:`correct_instrument_effects`: for instrument compliance under strain
-       control ([4]_), and for inertia, bearing friction ([3]_) and instrument
-       compliance under stress control.
+       with :meth:`correct_instrument_effects`: for instrument compliance
+       under strain control ([Hossain2025]_), and for inertia, bearing
+       friction ([HudsonKershaw2024]_) and instrument compliance under stress
+       control.
     4. Split into :math:`G'`, :math:`G''`, :math:`|G^{*}|`, ``tan(delta)``
        and :math:`|\\eta^{*}| = |G^{*}| / \\omega`.
 
@@ -189,9 +191,9 @@ class OWChirpAnalysis(MeasurementTransform):
     corrected.
 
     The compliance limits the largest measurable modulus to
-    :math:`G_{max} = K_{stress}/(c\\,K_{strain})` [4]_. Measured moduli above
-    :math:`0.1\\,G_{max}` are dominated by the instrument and are logged as a
-    warning.
+    :math:`G_{max} = K_{stress}/(c\\,K_{strain})` [Hossain2025]_. Measured
+    moduli above :math:`0.1\\,G_{max}` are dominated by the instrument and are
+    logged as a warning.
 
     The analysis used is stored in ``details["control_mode"]``,
     ``details["instrument_correction"]``, ``details["correction_constants"]`` (SI),
@@ -211,29 +213,6 @@ class OWChirpAnalysis(MeasurementTransform):
     >>> fspace = processed.measurements[0].datasets[0]  # doctest: +SKIP
     >>> fspace.independent_variable_name, fspace.dependent_variable_name  # doctest: +SKIP
     ('angular frequency', 'storage modulus')
-
-    References
-    ----------
-    .. [1] Geri, M. *et al.*, *Time-Resolved Mechanical Spectroscopy of Soft
-       Materials via Optimally Windowed Chirps*, Phys. Rev. X 8, 041042 (2018).
-       DOI: `10.1103/PhysRevX.8.041042
-       <https://doi.org/10.1103/PhysRevX.8.041042>`_.
-    .. [2] Perego, A., Vadillo, D. C., Mills, M. J. L., Das, M. and
-       McKinley, G. H., *Evaluation of Optimally Windowed Chirp Signals in
-       Industrial Rheological Measurements: Method Development and Data
-       Processing*, Rheologica Acta **64**, 391--406 (2025).
-       DOI: `10.1007/s00397-025-01511-0
-       <https://doi.org/10.1007/s00397-025-01511-0>`_.
-    .. [3] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
-       *σOWCh: Optimally Windowed Chirp rheometry using combined motor
-       transducer/single head rheometers*, J. Non-Newton. Fluid Mech.
-       **333**, 105307 (2024). DOI: `10.1016/j.jnnfm.2024.105307
-       <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
-    .. [4] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
-       *Instrument stiffness artifacts: avoiding bad data with operational
-       limit lines of G_max and E_max*, Rheologica Acta **64**, 67--79 (2025).
-       DOI: `10.1007/s00397-024-01481-9
-       <https://doi.org/10.1007/s00397-024-01481-9>`_.
     """
 
     def __init__(
@@ -723,7 +702,7 @@ class OWChirpAnalysis(MeasurementTransform):
         r"""Inertia- and compliance-corrected stress-controlled OWChirp moduli.
 
         For stress-controlled instruments (e.g. TA HR/DHR series), the moduli
-        are obtained from the strain-rate transform [1]_
+        are obtained from the strain-rate transform [HudsonKershaw2024]_
 
         .. math::
 
@@ -734,8 +713,8 @@ class OWChirpAnalysis(MeasurementTransform):
         with :meth:`correct_instrument_effects`.
 
         The strain rate is the second-order central difference of the strain
-        (first order at the end points), as in [1]_; a forward difference
-        would lag by half a sample and shift the phase by
+        (first order at the end points), as in [HudsonKershaw2024]_; a forward
+        difference would lag by half a sample and shift the phase by
         :math:`\omega\Delta t/2`.
 
         Parameters
@@ -766,13 +745,6 @@ class OWChirpAnalysis(MeasurementTransform):
         frequency, strain_final, stress_final : np.ndarray
         elastic_modulus_final, loss_modulus_final : np.ndarray
         complex_modulus, complex_viscosity : np.ndarray
-
-        References
-        ----------
-        .. [1] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
-           J. Non-Newton. Fluid Mech. **333**, 105307 (2024).
-           DOI: `10.1016/j.jnnfm.2024.105307
-           <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
         """
         strain_rate = np.gradient(strain, time)
 
@@ -859,10 +831,10 @@ class OWChirpAnalysis(MeasurementTransform):
         The measured modulus
         :math:`G^{*}_{m} = \tilde{\sigma}(\omega)/\tilde{\gamma}(\omega)` from
         :meth:`moduli_owchirp_strain_controlled` is corrected for the
-        instrument compliance with :meth:`correct_instrument_effects` [1]_. Inertia and
-        bearing friction are not corrected: on a separate motor-transducer
-        instrument (ARES-G2/G3) the transducer is held stationary, so neither
-        enters the measured torque.
+        instrument compliance with :meth:`correct_instrument_effects`
+        [Hossain2025]_. Inertia and bearing friction are not corrected: on a
+        separate motor-transducer instrument (ARES-G2/G3) the transducer is
+        held stationary, so neither enters the measured torque.
 
         Parameters
         ----------
@@ -880,14 +852,6 @@ class OWChirpAnalysis(MeasurementTransform):
         frequency, strain_final, stress_final : np.ndarray
         elastic_modulus_final, loss_modulus_final : np.ndarray
         complex_modulus, complex_viscosity : np.ndarray
-
-        References
-        ----------
-        .. [1] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
-           *Instrument stiffness artifacts: avoiding bad data with operational
-           limit lines of G_max and E_max*, Rheol. Acta **64**, 67--79 (2025).
-           DOI: `10.1007/s00397-024-01481-9
-           <https://doi.org/10.1007/s00397-024-01481-9>`_.
         """
         frequency, strain_final, stress_final, _, _, raw_modulus = (
             OWChirpAnalysis.moduli_owchirp_strain_controlled(strain, stress, fs, om1, om2)
@@ -919,32 +883,32 @@ class OWChirpAnalysis(MeasurementTransform):
         r"""Correct a measured modulus for inertia, bearing friction and compliance.
 
         Inertia and friction are removed first, in stiffness units
-        :math:`K = G^{*}_{raw} K_{strain}/K_{stress}` [1]_:
+        :math:`K = G^{*}_{raw} K_{strain}/K_{stress}` [HudsonKershaw2024]_:
 
         .. math::
 
-           G'_{m} = \frac{K_{stress}}{K_{strain}}
-                    \left(\operatorname{Re}K + I\omega^{2}\right), \quad
-           G''_{m} = \frac{K_{stress}}{K_{strain}}
-                     \left(\operatorname{Im}K - \mu\omega\right)
+           G'_{m} &= \frac{K_{stress}}{K_{strain}}
+                     \left(\operatorname{Re}K + I\omega^{2}\right), \\
+           G''_{m} &= \frac{K_{stress}}{K_{strain}}
+                      \left(\operatorname{Im}K - \mu\omega\right)
 
         The instrument compliance :math:`c` acts in series with the sample,
         which caps the measurable modulus at
         :math:`G_{max} = K_{stress}/(c\,K_{strain})`. The correction subtracts
         the instrument compliance :math:`1/G_{max}` from the measured storage
         compliance, :math:`J'_{c} = J'_{m} - 1/G_{max}` with :math:`J''`
-        unchanged, i.e. Eqs. 8--9 of Hossain *et al.* [2]_:
+        unchanged, i.e. Eqs. 8--9 of Hossain *et al.* [Hossain2025]_:
 
         .. math::
 
-           G'_{c} = \frac{G'_{m}(1 - G'_{m}/G_{max}) - G''^{2}_{m}/G_{max}}
-                         {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}, \quad
-           G''_{c} = \frac{G''_{m}}
-                          {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}
+           G'_{c} &= \frac{G'_{m}(1 - G'_{m}/G_{max}) - G''^{2}_{m}/G_{max}}
+                          {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}, \\
+           G''_{c} &= \frac{G''_{m}}
+                           {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}
 
         The correction is reliable only while :math:`G'_{m}` and :math:`G''_{m}`
-        stay below about :math:`0.1\,G_{max}` [2]_. With ``I = c = mu = 0`` the
-        measured moduli are returned.
+        stay below about :math:`0.1\,G_{max}` [Hossain2025]_. With
+        ``I = c = mu = 0`` the measured moduli are returned.
 
         Parameters
         ----------
@@ -967,17 +931,6 @@ class OWChirpAnalysis(MeasurementTransform):
         -------
         storage_modulus, loss_modulus : np.ndarray
             Corrected :math:`G'` and :math:`G''` (Pa).
-
-        References
-        ----------
-        .. [1] Hudson-Kershaw, R. E., Das, M., McKinley, G. H. and Curtis, D. J.,
-           J. Non-Newton. Fluid Mech. **333**, 105307 (2024).
-           DOI: `10.1016/j.jnnfm.2024.105307
-           <https://doi.org/10.1016/j.jnnfm.2024.105307>`_.
-        .. [2] Hossain, M. T., Macosko, C. W., McKinley, G. H. and Ewoldt, R. H.,
-           Rheol. Acta **64**, 67--79 (2025).
-           DOI: `10.1007/s00397-024-01481-9
-           <https://doi.org/10.1007/s00397-024-01481-9>`_.
         """
         omega = np.asarray(omega, dtype=float)
         stiffness = np.asarray(raw_modulus) * K_strain / K_stress
