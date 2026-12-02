@@ -197,6 +197,26 @@ def test_control_mode_overrides_serial_number(datadir):
         assert constants["c"] > 0
 
 
+@pytest.mark.parametrize(
+    ("serial", "stress_controlled"),
+    [
+        ("5343-0001", True),
+        ("5332-0001", True),
+        ("5333-0001", True),
+        ("0850-0001", True),
+        ("4020-0001", False),
+        ("4060-0001", False),
+    ],
+)
+def test_auto_control_mode_from_serial_number(serial, stress_controlled):
+    """HR/DHR serial prefixes select the stress-controlled analysis; ARES the strain one."""
+
+    class Target:
+        details = {"instrument_serial_number": serial}
+
+    assert OWChirpAnalysis()._is_stress_controlled(Target()) is stress_controlled
+
+
 def test_instrument_correction_false_returns_plain_strain_controlled_moduli(datadir):
     """With ``instrument_correction=False`` the strain-controlled moduli are σ̃/γ̃."""
     mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)

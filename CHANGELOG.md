@@ -10,8 +10,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `OWChirpAnalysis(control_mode="auto" | "stress" | "strain")` selects the
   stress- or strain-controlled analysis for both Arbitrary Wave and Frequency
   Chirp steps. `"auto"` (default) keeps the decision on the instrument serial
-  number (TA HR/DHR → stress). The choice and the constants used are stored in
-  `details["control_mode"]`, `details["instrument_correction"]`,
+  number (TA HR/DHR prefixes 5343, 5332, 5333 and 0850 → stress). The
+  choice and the constants used are stored in `details["control_mode"]`, `details["instrument_correction"]`,
   `details["strain_constant"]`, `details["strain_constant_source"]` and
   `details["recorded_gap"]`.
 - `OWChirpAnalysis(instrument_correction=True)` corrects the moduli for the

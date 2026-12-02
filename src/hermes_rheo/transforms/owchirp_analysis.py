@@ -1196,7 +1196,7 @@ class OWChirpAnalysis(MeasurementTransform):
 
     #: Serial-number prefixes of TA combined motor-transducer (stress-controlled)
     #: rheometers; used when ``control_mode="auto"``.
-    _STRESS_CONTROLLED_SERIALS = frozenset({"5343", "5332"})
+    _STRESS_CONTROLLED_SERIALS = frozenset({"5343", "5332", "5333", "0850"})
 
     def _is_stress_controlled(self, target: Any) -> bool:
         """Return whether *target* is analysed with the stress-controlled method."""
