@@ -192,6 +192,9 @@ def test_control_mode_overrides_serial_number(datadir):
     for m in (aw, fc):
         assert m.details["control_mode"] == "strain"
         assert m.details["inertia_correction"] is True
+        constants = m.details["correction_constants"]
+        assert constants["I"] == constants["mu"] == 0.0
+        assert constants["c"] > 0
 
 
 def test_inertia_correction_false_returns_plain_strain_controlled_moduli(datadir):
@@ -232,12 +235,107 @@ def test_correct_moduli_inverts_compliance_inertia_and_friction():
     np.testing.assert_allclose(gpp, g_true.imag, rtol=1e-10)
 
 
+def test_correct_moduli_is_hossain_gmax_correction():
+    """Without inertia and friction, ``correct_moduli`` is Eqs. 8-9 of Hossain et al. (2025)."""
+    omega = np.logspace(-1, 2, 20)
+    measured = (3e7 + 1e7j) * np.linspace(1, 4, omega.size)
+    K_stress, K_strain, c = 9947180.0, 1.02, 1.41e-3
+    g_max = K_stress / (c * K_strain)
+    gp_m, gpp_m = measured.real, measured.imag
+    denominator = (1 - gp_m / g_max) ** 2 + (gpp_m / g_max) ** 2
+
+    gp, gpp = OWChirpAnalysis.correct_moduli(omega, measured, K_stress, K_strain, 0.0, c, 0.0)
+    np.testing.assert_allclose(
+        gp, (gp_m * (1 - gp_m / g_max) - gpp_m**2 / g_max) / denominator, rtol=1e-12
+    )
+    np.testing.assert_allclose(gpp, gpp_m / denominator, rtol=1e-12)
+
+
+ARES_G3_FILE = "test_aresg3_trios_aw_freq_chirp_frequency.txt"
+ARES_G2_FILE = "test_aresg2_trios_aw_frequency_compliance.txt"
+
+
+@pytest.mark.parametrize(
+    ("filename", "chirp_steps", "tolerance"),
+    [
+        (ARES_G3_FILE, ("Arbitrary Wave - 1", "Frequency Chirp - 2"), 0.02),
+        (ARES_G2_FILE, ("Arbitrary Wave - 2",), 0.07),
+    ],
+)
+def test_ares_chirps_match_frequency_sweep(datadir, filename, chirp_steps, tolerance):
+    """ARES-G2/G3 OWChirp moduli, corrected for compliance only, match the frequency sweep."""
+    mset = TriosRheoReader().data_from_filepath(datadir / filename, create_composite_datasets=True)
+    by_step = {
+        m.conditions["method"].split("\t")[-1].strip(): m
+        for m in OWChirpAnalysis()(mset).measurements
+    }
+    sweep = next(m for step, m in by_step.items() if step.startswith("Frequency -"))
+    reference = _columns(sweep.datasets[0])
+
+    for step in chirp_steps:
+        m = by_step[step]
+        assert m.details["control_mode"] == "strain"
+        constants = m.details["correction_constants"]
+        assert constants["I"] == constants["mu"] == 0.0
+        np.testing.assert_allclose(constants["c"], 1.41e-3)
+        np.testing.assert_allclose(
+            m.details["G_max"], constants["K_stress"] / (constants["c"] * constants["K_strain"])
+        )
+        np.testing.assert_allclose(m.details["instrument_compliance"], 1 / m.details["G_max"])
+
+        chirp = _columns(m.datasets[0])
+        for name in ("storage modulus", "loss modulus"):
+            np.testing.assert_allclose(
+                _ratio_to_reference(chirp, reference, name), 1, atol=tolerance, err_msg=step
+            )
+
+
+def test_frequency_chirp_sampling_rate_from_data(datadir):
+    """The ARES-G3 header sampling rate (1 pts/s) is replaced by the recorded one."""
+    mset = TriosRheoReader().data_from_filepath(
+        datadir / ARES_G3_FILE, create_composite_datasets=True
+    )
+    fc = OWChirpAnalysis()(mset).measurements[1]
+    assert fc.details["sampling_frequency"] == 1000.0
+    assert fc.details["oscillation_period"] == pytest.approx(10.472)
+
+
+def test_ares_friction_is_metadata_only(datadir):
+    """The unitless ARES ``Friction Enabled`` value is kept but never used as a friction."""
+    mset = TriosRheoReader().data_from_filepath(
+        datadir / ARES_G2_FILE, create_composite_datasets=True
+    )
+    m = mset.measurements[1]
+    assert m.details["geometry_friction"] == 1.065
+    k = OWChirpAnalysis._correction_constants(m, m.datasets[0])
+    assert k["mu"] == 0.0
+    assert "geometry_friction" in k["missing"]
+
+
+def test_moduli_above_gmax_limit_are_reported(datadir, caplog):
+    """Measured moduli above 0.1 G_max are logged as a warning (Hossain et al. 2025)."""
+
+    def analyse(upper_compliance=None):
+        mset = TriosRheoReader().data_from_filepath(
+            datadir / ARES_G2_FILE, create_composite_datasets=True
+        )
+        if upper_compliance is not None:
+            mset.measurements[1].update_detail("geometry_upper_compliance", upper_compliance)
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="hermes_rheo.transforms.owchirp_analysis"):
+            OWChirpAnalysis()(mset)
+        return caplog.text
+
+    assert "G_max" not in analyse()
+    assert "exceed 10% of G_max" in analyse("10 rad/N.m")
+
+
 def test_strain_controlled_ic_without_constants_equals_plain_analysis():
     rng = np.random.default_rng(0)
     strain, stress = rng.normal(size=2000), rng.normal(size=2000)
     plain = OWChirpAnalysis.moduli_owchirp_strain_controlled(strain, stress, 500.0, 1.0, 50.0)
     ic = OWChirpAnalysis.moduli_owchirp_strain_controlled_IC(
-        strain, stress, 500.0, 1.0, 50.0, K_stress=1.0, K_strain=1.0, I=0.0, c=0.0, mu=0.0
+        strain, stress, 500.0, 1.0, 50.0, K_stress=1.0, K_strain=1.0, c=0.0
     )
     np.testing.assert_allclose(ic[3], plain[3])
     np.testing.assert_allclose(ic[4], plain[4])
