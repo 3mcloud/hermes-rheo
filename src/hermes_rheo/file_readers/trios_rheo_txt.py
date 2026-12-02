@@ -313,7 +313,7 @@ class TriosRheoReader(file_reader.FileReader):
         "geometry_exp_coefficient_enabled": r"Expansion coefficient enabled\s+(.*)",
         "geometry_compliance": r"Compliance\s+(.*)",
         "geometry_inertia": r"Geometry Inertia\s+(.*)",
-        "geometry_friction": r"Friction\s+(.*)",
+        "geometry_friction": r"Friction(?:\s+Enabled)?\s+([-+]?\d.*)",
         "geometry_friction_enabled": r"Friction correction enabled\s+(.*)",
         "geometry_stress_constant": r"Stress constant\s+(.*)",
         "geometry_strain_constant": r"Strain constant\s+(.*)",
@@ -321,7 +321,6 @@ class TriosRheoReader(file_reader.FileReader):
         "geometry_fluid_density_constant": r"Fluid Density Constant\s+(.*)",
         "geometry_upper_compliance": r"Upper Compliance\s+(.*)",
         "geometry_lower_compliance": r"Lower Compliance\s+(.*)",
-        "geometry_friction_enabled_legacy": r"Friction Enabled\s+(.*)",
     }
 
     __CALIBRATION_PARAM_REGEXES: dict[str, str] = {
@@ -1296,6 +1295,24 @@ class TriosRheoReader(file_reader.FileReader):
                 }
             return wave_info
 
+        def extract_g3_wave_coefficients(wave_data: str) -> dict:
+            """ARES-G3 layout: ``Wave k True|False  <equation>  <duration> s`` and
+            trailing ``A 0.02  B 1.0 ...`` variable definitions."""
+            variables = dict(re.findall(r"\s{2,}([A-Z])\s+([-+]?\d[\d.eE+-]*)", wave_data))
+            waves = re.finditer(
+                r"Wave (\d+)\s+(True|False)\s{2,}(.+?)\s{2,}(\d+(?:\.\d*)?|\.\d+)\s*s\b",
+                wave_data,
+            )
+            parts = []
+            for wave in waves:
+                if wave.group(2) != "True":
+                    continue
+                equation = wave.group(3).strip()
+                for name, value in variables.items():
+                    equation = re.sub(rf"\b{name}\b", value, equation)
+                parts.append(f"Wave {len(parts) + 1}   {equation}   {wave.group(4)} s")
+            return extract_wave_coefficients("   ".join(parts))
+
         data = {}
         wave_counter = 0
         repeat_count = 1  # Default value if no "Repeat Count" is found
@@ -1314,7 +1331,22 @@ class TriosRheoReader(file_reader.FileReader):
                 line,
                 flags=re.DOTALL,
             )
-            if match:
+            match_g3 = re.search(
+                r"Step (\d+)\s+Other-Arbitrary Wave :.*?Sampling rate ([\d.]+) pts/s(.*?)Save image",
+                line,
+                flags=re.DOTALL,
+            )
+            if match is None and match_g3:
+                rate = round(float(match_g3.group(2)))
+                wave_info = extract_g3_wave_coefficients(match_g3.group(3))
+                for _ in range(repeat_count):
+                    wave_counter += 1
+                    step = "Arbitrary Wave - " + str(wave_counter)
+                    data[step] = {"rate (pts/s)": rate}
+                    data[step].update(wave_info)
+                repeat_count = 1
+
+            elif match:
                 rate = int(match.group(2))
                 wave_data = match.group(3)
 
@@ -1563,7 +1595,7 @@ class TriosRheoReader(file_reader.FileReader):
         Expected patterns (examples):
             - "Frequency 0.1 Hz to 10.0 Hz" or
               "Angular frequency 0.6 rad/s to 60.0 rad/s" (stored in Hz)
-            - "Total length of chirp 10.0 s"
+            - "Total length of chirp 10.0 s" (DHR/HR) or "Run time 10.472 s" (ARES-G3)
             - "Baseline time 2.5 s"
             - "... (976 points/s approximately)"
             - "Tapering parameter % 5.0"
@@ -1625,7 +1657,7 @@ class TriosRheoReader(file_reader.FileReader):
             # Parse chirp total length
             m_len = re.search(
                 r"Total\s+length\s+of\s+chirp\s+([\d.,]+)\s*s", chunk, flags=re.IGNORECASE
-            )
+            ) or re.search(r"Run\s+time\s+([\d.,]+)\s*s", chunk, flags=re.IGNORECASE)
             # Parse frequency range "Frequency 0.1 Hz to 10.0 Hz" or, in newer
             # exports, "Angular frequency 0.6 rad/s to 60.0 rad/s".
             m_freq = re.search(
@@ -1735,16 +1767,16 @@ class TriosRheoReader(file_reader.FileReader):
         file_contents = file_contents.split("\n")
         metadata = {}
 
-        # Top-level/header/sample
-        for regex_dict in [
-            cls.__TOP_LEVEL_PARAMETER_REGEXES,
-            cls.__FILE_PARAMETER_REGEXES,
-            cls.__SAMPLE_REGEXES,  # if you add it
-            cls.__GEOMETRY_REGEXES,
-            cls.__GEOMETRY_EXT_REGEXES,
-            cls.__CALIBRATION_PARAM_REGEXES,
+        for regex_dict, section in [
+            (cls.__TOP_LEVEL_PARAMETER_REGEXES, None),
+            (cls.__FILE_PARAMETER_REGEXES, None),
+            (cls.__SAMPLE_REGEXES, None),
+            (cls.__GEOMETRY_REGEXES, "[Geometry: Standard]"),
+            (cls.__GEOMETRY_EXT_REGEXES, "[Geometry: Extended]"),
+            (cls.__CALIBRATION_PARAM_REGEXES, None),
         ]:
-            metadata.update(cls.__read_keyed_metadata(file_contents, regex_dict))
+            lines = cls.__section_lines(file_contents, section) if section else file_contents
+            metadata.update(cls.__read_keyed_metadata(lines, regex_dict))
         instrument_serial_number = metadata.get("instrument_serial_number")
 
         # If TRIOS wrote ``"Offline"`` in the serial-number field, try to
@@ -1800,6 +1832,14 @@ class TriosRheoReader(file_reader.FileReader):
                 "OWChirp wave metadata will not be extracted.",
                 serial_prefix,
             )
+
+        aw_steps = [
+            line.split("\t", 1)[1].replace(" Repeat", "").strip()
+            for line in file_contents
+            if line.startswith("Step name\tArbitrary Wave")
+        ]
+        if wave_details and len(aw_steps) == len(wave_details):
+            wave_details = dict(zip(aw_steps, wave_details.values()))
 
         # Now assemble the full details dict
         details: dict[str, Any] = {}
@@ -2145,6 +2185,19 @@ class TriosRheoReader(file_reader.FileReader):
                     return False
                 else:
                     return value
+
+    @staticmethod
+    def __section_lines(file_contents: list[str], header: str) -> list[str]:
+        """Lines of the ``header`` section, or the whole file if the section is absent."""
+        try:
+            start = next(i for i, line in enumerate(file_contents) if line.strip() == header) + 1
+        except StopIteration:
+            return file_contents
+        end = next(
+            (i for i in range(start, len(file_contents)) if file_contents[i].startswith("[")),
+            len(file_contents),
+        )
+        return file_contents[start:end]
 
     @classmethod
     def __find_metadata(cls, file_contents: list[str], regex: str) -> int | float | str:
