@@ -29,18 +29,20 @@ Perego (2025) [#ref-Perego2025]_.
    signal.  ``OWChirpAnalysis`` was developed to Fourier-transform
    that signal into frequency-domain moduli.
 
-   Alternatives:
+   Available methods by instrument:
 
-   * **ARES-G3** ships a native TRIOS *Frequency Chirp* method that
-     exports both transient and pre-computed frequency-domain data.
-   * **DHR series** — the same *Frequency Chirp* method can be
-     enabled by requesting an activation key from
+   * **ARES-G2** and **DHR series** — *Arbitrary Wave* only.
+   * **ARES-G3** — *Arbitrary Wave* and the native TRIOS *Frequency
+     Chirp* method, which exports the transient signals together with
+     the frequency-domain moduli calculated by TRIOS.
+   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*; the
+     latter is enabled by requesting an activation key from
      `TA Instruments <https://www.tainstruments.com/>`_.
-   * **ARES-G2** — the *Arbitrary Wave* macro remains the only option.
 
-   ``OWChirpAnalysis`` handles both step types.
+   ``OWChirpAnalysis`` handles both step types and applies the same
+   instrument correction to both.
 
-   **Instrument correction.** With ``inertia_correction=True`` (default)
+   **Instrument correction.** With ``instrument_correction=True`` (default)
    the moduli are corrected with the constants exported in the TRIOS
    header (stored in ``details["correction_constants"]``):
 
