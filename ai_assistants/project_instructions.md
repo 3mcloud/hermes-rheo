@@ -1,84 +1,74 @@
-# Project / team instructions — rheology analysis with hermes-rheo
+# Project instructions: rheological data analysis with hermes-rheo
 
-Always-on instructions for an AI coding assistant used by a team or
-project. Edit the parts in `<angle brackets>`, delete what does not apply,
-and load it where your tool expects project-wide instructions (see
-`README.md` in this folder).
+Template for project-wide instructions of an AI coding assistant. Fill in
+the `<angle brackets>`, delete what does not apply, and save the file
+where your tool expects project instructions (see `README.md`).
 
-## Who uses this project
+## Users
 
 - Scientists and engineers analysing rheometer data (TA Instruments TRIOS,
-  Anton Paar RheoCompass) in Python notebooks or scripts.
-- Many users are not software developers. Generated code must be short,
-  readable, commented where the physics is not obvious, and runnable
-  top-to-bottom.
+  Anton Paar RheoCompass) in notebooks or scripts.
+- Many are not software developers. Code must be short, readable,
+  commented where the rheology is not obvious, and run top to bottom.
 
-## Approved libraries
+## Libraries
 
-- Rheology analysis: **hermes-rheo** (import name `hermes_rheo`, PyPI
-  `hermes-rheo`, docs <https://3mcloud.github.io/hermes-rheo/>). Its data
-  model comes from **piblin**.
+- Rheological analysis: **hermes-rheo** (import `hermes_rheo`, docs
+  <https://3mcloud.github.io/hermes-rheo/>), built on **piblin**.
 - General: NumPy, SciPy, pandas, matplotlib, openpyxl.
-- Do not add other rheology or curve-shifting packages unless the user asks.
+- Do not add other rheology or curve-shifting packages unless asked.
 
-## Use hermes-rheo, do not reinvent it
+## Use hermes-rheo
 
-- Before writing any code for rheology data, check whether hermes-rheo
-  already provides it. Use the `hermes-rheo` skill (`SKILL.md`) for the
-  API, recipes and the task-to-tool table.
-- hermes-rheo already covers: reading TRIOS `.txt` and RheoCompass `.csv`
-  files, OWChirp / arbitrary-wave FFT analysis, OWChirp signal design,
-  time-temperature and time-cure superposition (master curves),
-  WLF/Arrhenius shift-factor fits, viscoelastic model fitting, G(t) from
-  G′/G″, relaxation spectra, Tg from temperature ramps, mutation number,
-  kymographs, recovery rheology, van Gurp-Palmen and Cole-Cole plots, and
-  Excel export.
-- Never write your own TRIOS/RheoCompass parser, chirp FFT, master-curve
+- Use the `hermes-rheo` skill (`SKILL.md`) for the API and recipes.
+- hermes-rheo reads TRIOS `.txt` and RheoCompass `.csv` files and
+  provides: OWChirp analysis and waveform design, time–temperature and
+  time–cure superposition, WLF/Arrhenius fits, viscoelastic model fitting,
+  the relaxation modulus G(t) from G′ and G″, relaxation spectra, Tg from
+  temperature ramps, the mutation number, kymographs, recovery rheology,
+  van Gurp–Palmen and Cole–Cole plots, and Excel export.
+- Do not write your own TRIOS/RheoCompass parser, chirp FFT, curve
   shifting, WLF fit or Tg detection.
-- Never invent classes, functions, arguments or column names. If unsure,
-  check with `help(...)`, `inspect.signature(...)`,
-  `print(hermes_rheo.__all__)` or `dataset.data_array_names`, and say so.
-- If hermes-rheo does not provide something, load the data with hermes-rheo
-  anyway, write a small plain NumPy/pandas/matplotlib addition, and tell
-  the user which part is custom.
+- Do not invent classes, arguments or column names. Check with `help(...)`,
+  `inspect.signature(...)` or `dataset.data_array_names`.
+- If hermes-rheo does not provide something, load the data with
+  hermes-rheo, add plain NumPy/pandas/matplotlib code, and say which part
+  is custom.
 
-## Installing
+## Installation
 
-- `pip install "hermes-rheo[notebooks]"` (in a notebook: `%pip install ...`,
-  then restart the kernel; on Databricks: `dbutils.library.restartPython()`).
-- Optional pyRheo models for `FitModel`:
+- `pip install "hermes-rheo[notebooks]"`. In a notebook use `%pip install`
+  and restart the kernel (on Databricks: `dbutils.library.restartPython()`).
+- pyRheo, for classical and fractional models in `FitModel`:
   `pip install git+https://github.com/mirandi1/pyRheo.git`
-- <If your team pins a version or uses a private package index, state it
-  here, e.g. `pip install hermes-rheo==2.0.0`.>
+- <Pinned version or private package index, e.g. `pip install hermes-rheo==2.0.0`.>
 
-## Where data and results live
+## Data
 
-- Raw instrument exports: `<path or storage location of raw files>`
-- Results (Excel, CSV, figures): `<path of results folder>`
-- Pass file paths (`pathlib.Path`) to `hermes_rheo.read_file`. Files in
-  cloud object storage must be downloaded or mounted to a local path first.
-- Never modify or delete raw data. Write outputs to the results folder only.
+- Raw instrument exports: `<location>`
+- Results (Excel, CSV, figures): `<location>`
+- Pass local paths (`pathlib.Path`) to `read_file`; download or mount
+  files from cloud storage first.
+- Do not modify or delete raw data.
 
-## Conventions for generated code
+## Conventions
 
 - Read files with `read_file(path, file_reader=TriosRheoReader or
   RheoCompassReader, create_composite_datasets=True)`.
-- Refer to data columns by their exact lowercase names (`"storage modulus"`,
-  `"angular frequency"`, `"tan(delta)"`), never by position.
-- Take units from the data (`dataset.data_array_units`); never assume Pa.
-- Label every plot axis with quantity and unit. Use log axes for moduli
-  versus frequency or time.
-- Use the hermes-rheo exporters (`.to_excel(...)`) and plot helpers in
-  `hermes_rheo.visualization` before writing custom ones.
-- Set `np.random.seed(...)` before model fits so results are reproducible.
-- Keep secrets, tokens and personal data out of code and notebooks.
+- Refer to columns by their exact names (`"storage modulus"`,
+  `"angular frequency"`, `"tan(delta)"`), not by position.
+- Take units from `dataset.data_array_units`; do not assume Pa.
+- Label axes with quantity and unit; use log axes for moduli against
+  frequency or time.
+- Use the hermes-rheo exporters (`.to_excel(...)`) and the helpers in
+  `hermes_rheo.visualization`.
+- Set `np.random.seed(...)` before model fits.
 
-## Guardrails
+## Data integrity
 
-- Don't change instrument data values (no smoothing, outlier removal or
-  unit conversion) unless the user asks, and state it clearly when you do.
-- When a result looks physically implausible (negative moduli, Tg outside
-  the measured range, shift factors that are not monotonic), point it out
-  instead of hiding it.
-- If a TRIOS file fails to parse, ask how it was exported: it must be
-  *Export to LIMS* (TRIOS 5 and older) or *Export to .txt (Full)* (TRIOS 6 and newer).
+- Do not smooth, remove outliers or convert units unless asked, and state
+  it when you do.
+- Report physically implausible results (negative moduli, Tg outside the
+  measured range, non-monotonic shift factors) instead of hiding them.
+- If a TRIOS file does not parse, ask how it was exported: *Send To LIMS*
+  (TRIOS 5 and earlier) or *Export → To Plain Text (full)* (TRIOS 6 and later).
