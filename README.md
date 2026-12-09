@@ -37,7 +37,7 @@ pipeline = (
     OWChirpAnalysis()
     + CompositeMasterCurve(state="temperature",
                            y_quantities=["storage modulus", "loss modulus"])
-    + FitModel(model_name="FractionalZener")
+    + FitModel(model_name="FractionalZener", minimization_algorithm="Powell")
     + FrequencyToTime()
 )
 result = pipeline(data)

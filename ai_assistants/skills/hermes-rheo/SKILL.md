@@ -511,6 +511,8 @@ All return `(fig, ax)` or `(fig, axes)`; most accept `ax=`.
 - **`change_ref` fails:** the reference must be one of `mc.states`.
 - **Fit results change between runs:** set `np.random.seed(...)` and
   increase `num_initial_guesses`.
+- **Poor fractional-model fit to a master curve** (negative R², exponents at
+  their bounds): use `minimization_algorithm="Powell"`.
 - **Long optimiser output:** wrap the call in
   `contextlib.redirect_stdout(io.StringIO())`.
 - **Selecting measurements by index** (`measurements[4::6]`) depends on the
