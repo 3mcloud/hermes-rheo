@@ -20,6 +20,8 @@ instrument compliance. Stress-controlled instruments (combined
 motor-transducer, e.g. TA HR/DHR) are analysed from the strain-rate transform
 and corrected for instrument inertia and bearing friction
 [HudsonKershaw2024]_, then for the instrument compliance [Hossain2025]_.
+A stress-to-strain time delay can be removed before the inertia correction
+[Angerman2026]_.
 
 References
 ----------
@@ -44,6 +46,11 @@ References
    operational limit lines of G_max and E_max*, Rheologica Acta **64**,
    67--79 (2025). DOI: `10.1007/s00397-024-01481-9
    <https://doi.org/10.1007/s00397-024-01481-9>`_.
+.. [Angerman2026] Angerman, P., Faulhammer, L., Bauer, L., Haeberle, J. and
+   Curtis, D. J., *Instrument phase errors and inertial leakage in optimally
+   windowed chirp (OWCh) rheometry*, Rheologica Acta **65**, 735--744
+   (2026). DOI: `10.1007/s00397-026-01580-9
+   <https://doi.org/10.1007/s00397-026-01580-9>`_.
 
 """
 
@@ -60,6 +67,7 @@ import numpy as np
 import piblin.data.datasets.abc.split_datasets.one_dimensional_composite_dataset as one_d_composite_dataset
 from piblin.transform.abc.measurement_transform import MeasurementTransform
 from scipy.fftpack import fft, fftshift
+from scipy.optimize import least_squares
 
 _logger = logging.getLogger(__name__)
 
@@ -83,6 +91,20 @@ _NM_PER_GCM = 9.80665e-5
 #: Hossain et al. (2025) credibility limit: measured moduli above this fraction of
 #: G_max are dominated by the instrument compliance.
 _G_MAX_FRACTION = 0.1
+
+#: Hudson-Kershaw et al. (2024): above this raw phase angle (degrees) a
+#: stress-controlled measurement is inertia dominated.
+_RAW_PHASE_LIMIT_DEG = 175.0
+
+#: Arbitrary-wave look-up-table length of TA HR/DHR rheometers and the minimum
+#: oversampling ratio R = pi*N / (omega_2 * duration) recommended for it
+#: (Hudson-Kershaw et al. 2024).
+_DHR_LOOKUP_TABLE_SIZE = 1024
+_MIN_OVERSAMPLING_RATIO = 4.0
+
+#: Largest |strain rate| at the end of the record, relative to its maximum,
+#: below which the sample is taken as at rest after the chirp.
+_END_STRAIN_RATE_LIMIT = 0.01
 
 
 def _canonicalise_method(method_line: str) -> str:
@@ -144,6 +166,12 @@ class OWChirpAnalysis(MeasurementTransform):
     4. Split into :math:`G'`, :math:`G''`, :math:`|G^{*}|`, ``tan(delta)``
        and :math:`|\\eta^{*}| = |G^{*}| / \\omega`.
 
+    The uncorrected modulus is kept in the ``raw storage modulus``,
+    ``raw loss modulus`` and ``raw phase angle`` (degrees, 0--360) columns.
+    For stress control, a raw phase angle above 175° means the measurement is
+    inertia dominated and the corrected moduli are unreliable; this is logged
+    as a warning [HudsonKershaw2024]_.
+
     The result replaces ``datasets`` with two datasets: a frequency-domain
     :class:`~piblin.data.datasets.abc.split_datasets.one_dimensional_composite_dataset.OneDimensionalCompositeDataset`
     at index 0, and the raw data combined with the baseline-corrected time
@@ -175,6 +203,13 @@ class OWChirpAnalysis(MeasurementTransform):
         Correct the moduli with :meth:`correct_instrument_effects`: compliance only under
         strain control; inertia, bearing friction and compliance under stress
         control.
+    phase_delay_ms : float, default 0.0
+        Time delay :math:`\\varepsilon` (ms) between the recorded stress and
+        strain of stress-controlled (HR/DHR) steps, removed before the inertia
+        correction [Angerman2026]_. It depends on the instrument and the chirp
+        protocol; calibrate it once against a discrete frequency sweep. Applied
+        only to stress-controlled steps with ``instrument_correction=True``;
+        see :meth:`calibrate_phase_delay`.
 
     Notes
     -----
@@ -199,8 +234,15 @@ class OWChirpAnalysis(MeasurementTransform):
     ``details["instrument_correction"]``, ``details["correction_constants"]`` (SI),
     ``details["correction_constants_missing"]`` (header constants taken as
     zero), ``details["instrument_compliance"]`` (:math:`1/G_{max}`, 1/Pa),
-    ``details["G_max"]`` (Pa), ``details["strain_constant"]``,
+    ``details["G_max"]`` (Pa), ``details["phase_delay_ms"]`` (applied delay),
+    ``details["inertia_coefficient"]`` (:math:`I K_{stress}/K_{strain}`, Pa s²),
+    ``details["strain_constant"]``,
     ``details["strain_constant_source"]`` and ``details["recorded_gap"]``.
+    Stress-controlled Arbitrary Wave steps also record the protocol checks of
+    [HudsonKershaw2024]_:
+    ``details["post_chirp_rest"]`` (s), ``details["end_strain_rate_ratio"]``
+    (a warning is logged above 1 %) and ``details["oversampling_ratio"]``
+    (logged below 4).
 
     Examples
     --------
@@ -222,6 +264,7 @@ class OWChirpAnalysis(MeasurementTransform):
         filter_criterion: str = "endpoints",
         control_mode: str = "auto",
         instrument_correction: bool = True,
+        phase_delay_ms: float = 0.0,
         *args: Any,
         **kwargs: Any,
     ) -> None:
@@ -233,6 +276,7 @@ class OWChirpAnalysis(MeasurementTransform):
         self.filter_criterion = filter_criterion
         self.control_mode = control_mode
         self.instrument_correction = instrument_correction
+        self.phase_delay_ms = float(phase_delay_ms)
 
     # ------------------------------------------------------------------
     # Small helpers
@@ -698,6 +742,7 @@ class OWChirpAnalysis(MeasurementTransform):
         I: float,
         c: float,
         mu: float,
+        phase_delay: float = 0.0,
     ) -> tuple[np.ndarray, ...]:
         r"""Inertia- and compliance-corrected stress-controlled OWChirp moduli.
 
@@ -709,8 +754,8 @@ class OWChirpAnalysis(MeasurementTransform):
            G^{*}_{raw}(\omega) = i\omega\,
               \frac{\tilde{\sigma}(\omega)}{\tilde{\dot{\gamma}}(\omega)}
 
-        and corrected for inertia, bearing friction and instrument compliance
-        with :meth:`correct_instrument_effects`.
+        and corrected for phase delay, inertia, bearing friction and instrument
+        compliance with :meth:`correct_instrument_effects`.
 
         The strain rate is the second-order central difference of the strain
         (first order at the end points), as in [HudsonKershaw2024]_; a forward
@@ -739,6 +784,8 @@ class OWChirpAnalysis(MeasurementTransform):
             Geometry compliance coefficient.
         mu : float
             Bearing-friction coefficient.
+        phase_delay : float, default 0.0
+            Stress-to-strain time delay (s), see :meth:`correct_instrument_effects`.
 
         Returns
         -------
@@ -780,7 +827,7 @@ class OWChirpAnalysis(MeasurementTransform):
             1j * frequency_range * 2 * np.pi
         )
         elastic_modulus_final, loss_modulus_final = OWChirpAnalysis.correct_instrument_effects(
-            frequency, raw_modulus[l1 - l2 : l1], K_stress, K_strain, I, c, mu
+            frequency, raw_modulus[l1 - l2 : l1], K_stress, K_strain, I, c, mu, phase_delay
         )
         complex_modulus = (elastic_modulus_final**2 + loss_modulus_final**2) ** 0.5
         complex_viscosity = complex_modulus / frequency
@@ -879,10 +926,17 @@ class OWChirpAnalysis(MeasurementTransform):
         I: float,
         c: float,
         mu: float,
+        phase_delay: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray]:
-        r"""Correct a measured modulus for inertia, bearing friction and compliance.
+        r"""Correct a measured modulus for phase delay, inertia, bearing friction and compliance.
 
-        Inertia and friction are removed first, in stiffness units
+        A time delay :math:`\varepsilon` between the recorded stress and strain
+        rotates the measured modulus, :math:`G^{*}_{m}e^{j\omega\varepsilon}`.
+        It is removed first, :math:`G^{*}_{m} \leftarrow G^{*}_{m}e^{-j\omega\varepsilon}`
+        [Angerman2026]_; applied after the inertia correction, the rotation would
+        leak part of the large inertia term :math:`I\omega^{2}` into :math:`G''`.
+
+        Inertia and friction are then removed, in stiffness units
         :math:`K = G^{*}_{raw} K_{strain}/K_{stress}` [HudsonKershaw2024]_:
 
         .. math::
@@ -908,7 +962,7 @@ class OWChirpAnalysis(MeasurementTransform):
 
         The correction is reliable only while :math:`G'_{m}` and :math:`G''_{m}`
         stay below about :math:`0.1\,G_{max}` [Hossain2025]_. With
-        ``I = c = mu = 0`` the measured moduli are returned.
+        ``I = c = mu = phase_delay = 0`` the measured moduli are returned.
 
         Parameters
         ----------
@@ -926,6 +980,8 @@ class OWChirpAnalysis(MeasurementTransform):
             Instrument compliance (rad/(N.m)).
         mu : float
             Bearing friction (N.m.s/rad).
+        phase_delay : float, default 0.0
+            Stress-to-strain time delay :math:`\varepsilon` (s).
 
         Returns
         -------
@@ -933,7 +989,8 @@ class OWChirpAnalysis(MeasurementTransform):
             Corrected :math:`G'` and :math:`G''` (Pa).
         """
         omega = np.asarray(omega, dtype=float)
-        stiffness = np.asarray(raw_modulus) * K_strain / K_stress
+        rotated = np.asarray(raw_modulus) * np.exp(-1j * omega * phase_delay)
+        stiffness = rotated * K_strain / K_stress
         elastic = stiffness.real + I * omega**2
         viscous = stiffness.imag - mu * omega
         denominator = (1 - c * elastic) ** 2 + (c * viscous) ** 2
@@ -942,6 +999,152 @@ class OWChirpAnalysis(MeasurementTransform):
         )
         loss = (K_stress / K_strain) * viscous / denominator
         return storage, loss
+
+    @staticmethod
+    def phase_correct(
+        omega: np.ndarray,
+        storage_modulus: np.ndarray,
+        loss_modulus: np.ndarray,
+        inertia_coefficient: float,
+        phase_delay: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""Remove a phase delay from moduli that are already inertia corrected.
+
+        Follows the ``PhaseCorrect`` sequence of [Angerman2026]_: the inertia
+        term is added back, the modulus is rotated, and the inertia term is
+        removed again,
+
+        .. math::
+
+           G^{*}_{sm} = (G' - I_{val}\omega^{2}) + jG'', \quad
+           G^{*}_{s} = G^{*}_{sm}\,e^{-j\omega\varepsilon}, \quad
+           G'_{c} = \operatorname{Re}G^{*}_{s} + I_{val}\omega^{2}, \quad
+           G''_{c} = \operatorname{Im}G^{*}_{s}
+
+        Use it for moduli that the instrument software has already inertia
+        corrected (e.g. TRIOS-exported chirp results). Raw moduli are
+        corrected in one step by :meth:`correct_instrument_effects` with
+        ``phase_delay``, which gives the same result.
+
+        Parameters
+        ----------
+        omega : np.ndarray
+            Angular frequency (rad/s).
+        storage_modulus, loss_modulus : np.ndarray
+            Inertia-corrected :math:`G'` and :math:`G''` (Pa).
+        inertia_coefficient : float
+            :math:`I_{val} = I K_{stress}/K_{strain}` (Pa s²), as stored in
+            ``details["inertia_coefficient"]``.
+        phase_delay : float
+            Stress-to-strain time delay :math:`\varepsilon` (s).
+
+        Returns
+        -------
+        storage_modulus, loss_modulus : np.ndarray
+            Phase-corrected :math:`G'` and :math:`G''` (Pa).
+        """
+        omega = np.asarray(omega, dtype=float)
+        inertia_term = inertia_coefficient * omega**2
+        sample_modulus = (np.asarray(storage_modulus) - inertia_term) + 1j * np.asarray(
+            loss_modulus
+        )
+        shifted = sample_modulus * np.exp(-1j * omega * phase_delay)
+        return shifted.real + inertia_term, shifted.imag
+
+    @staticmethod
+    def calibrate_phase_delay(
+        measurement: Any,
+        reference_frequency: np.ndarray,
+        reference_storage_modulus: np.ndarray,
+        reference_loss_modulus: np.ndarray,
+        max_frequency: float | None = None,
+        initial_guess_ms: float = 0.0,
+    ) -> float:
+        r"""Calibrate the stress-to-strain phase delay against a discrete frequency sweep.
+
+        Finds the delay :math:`\varepsilon` that, applied by
+        :meth:`correct_instrument_effects` together with the inertia, friction
+        and compliance corrections, makes the chirp moduli match a reference
+        discrete frequency sweep (DFS) on the same sample, by minimising
+        [Angerman2026]_
+
+        .. math:: \sum_i \left(\frac{G'_{c} - G'_{DFS}}{G'_{DFS}}\right)^{2}
+                  + \left(\frac{G''_{c} - G''_{DFS}}{G''_{DFS}}\right)^{2}
+
+        The DFS is interpolated linearly in :math:`\log\omega` onto the chirp
+        frequencies; chirp points outside the DFS range (or above
+        ``max_frequency``) are excluded rather than extrapolated. Calibrate
+        once per instrument and chirp protocol, then pass the result to
+        ``OWChirpAnalysis(phase_delay_ms=...)``.
+
+        Parameters
+        ----------
+        measurement : Measurement
+            A stress-controlled chirp measurement already processed by
+            :class:`OWChirpAnalysis` (it needs the ``raw storage modulus`` and
+            ``raw loss modulus`` columns and ``details["correction_constants"]``).
+        reference_frequency, reference_storage_modulus, reference_loss_modulus : np.ndarray
+            DFS angular frequency (rad/s), :math:`G'` and :math:`G''` (Pa).
+        max_frequency : float, optional
+            Ignore chirp points above this angular frequency (rad/s).
+        initial_guess_ms : float, default 0.0
+            Starting value of :math:`\varepsilon` (ms).
+
+        Returns
+        -------
+        float
+            The calibrated phase delay :math:`\varepsilon` (ms).
+
+        Raises
+        ------
+        ValueError
+            If the measurement was analysed as strain controlled, has no raw
+            moduli, or fewer than two chirp frequencies overlap the reference.
+        """
+        if measurement.details.get("control_mode") == "strain":
+            raise ValueError(
+                "calibrate_phase_delay applies to stress-controlled measurements; "
+                "OWChirpAnalysis ignores phase_delay_ms under strain control."
+            )
+        dataset = measurement.datasets[0]
+        columns = dict(zip(dataset.data_array_names, dataset.data_arrays))
+        if "raw storage modulus" not in columns:
+            raise ValueError(
+                "calibrate_phase_delay needs a measurement processed by OWChirpAnalysis "
+                "(missing 'raw storage modulus')."
+            )
+        omega = np.asarray(columns["angular frequency"], dtype=float)
+        raw_modulus = np.asarray(columns["raw storage modulus"]) + 1j * np.asarray(
+            columns["raw loss modulus"]
+        )
+        constants = measurement.details.get("correction_constants") or {
+            "K_stress": 1.0,
+            "K_strain": 1.0,
+            "I": 0.0,
+            "c": 0.0,
+            "mu": 0.0,
+        }
+
+        ref_omega = np.asarray(reference_frequency, dtype=float)
+        order = np.argsort(ref_omega)
+        log_ref = np.log(ref_omega[order])
+        keep = (omega >= ref_omega.min()) & (omega <= ref_omega.max())
+        if max_frequency is not None:
+            keep &= omega <= max_frequency
+        if keep.sum() < 2:
+            raise ValueError("Fewer than two chirp frequencies overlap the reference sweep.")
+        omega, raw_modulus = omega[keep], raw_modulus[keep]
+        ref_gp = np.interp(np.log(omega), log_ref, np.asarray(reference_storage_modulus)[order])
+        ref_gpp = np.interp(np.log(omega), log_ref, np.asarray(reference_loss_modulus)[order])
+
+        def residuals(eps_ms: np.ndarray) -> np.ndarray:
+            gp, gpp = OWChirpAnalysis.correct_instrument_effects(
+                omega, raw_modulus, **constants, phase_delay=eps_ms[0] * 1e-3
+            )
+            return np.concatenate([(gp - ref_gp) / ref_gp, (gpp - ref_gpp) / ref_gpp])
+
+        result = least_squares(residuals, x0=[initial_guess_ms], xtol=1e-12, ftol=1e-12)
+        return float(result.x[0])
 
     # ------------------------------------------------------------------
     # Frequency Chirp parameter extraction (structured + legacy fallback)
@@ -1253,7 +1456,8 @@ class OWChirpAnalysis(MeasurementTransform):
     ) -> tuple[np.ndarray, ...]:
         """Run the stress- or strain-controlled analysis and record what was used.
 
-        Strain control is corrected for compliance only: the transducer is held
+        Returns the corrected moduli and, last, the uncorrected (raw) complex
+        modulus. Strain control is corrected for compliance only: the transducer is held
         stationary, so motor inertia and bearing friction do not enter the
         measured torque. Stress control is corrected for inertia and friction,
         then compliance.
@@ -1285,15 +1489,47 @@ class OWChirpAnalysis(MeasurementTransform):
         else:
             constants = (1.0, 1.0, 0.0, 0.0, 0.0)
 
+        phase_delay_ms = self.phase_delay_ms if (stress_controlled and corrected) else 0.0
+        if self.phase_delay_ms and not phase_delay_ms:
+            _logger.info(
+                "phase_delay_ms=%g ignored: it applies only to stress-controlled steps "
+                "with instrument_correction=True.",
+                self.phase_delay_ms,
+            )
+
         if stress_controlled:
             result = self.moduli_owchirp_stress_controlled_corrected(
-                time, strain, stress, fs, om1, om2, *constants
+                time, strain, stress, fs, om1, om2, *constants, phase_delay=phase_delay_ms * 1e-3
             )
         else:
             result = self.moduli_owchirp_strain_controlled_corrected(
                 strain, stress, fs, om1, om2, constants[0], constants[1], constants[3]
             )
         frequency, strain_ft, stress_ft, storage, loss, _, _ = result
+        if corrected:
+            identity = (1.0, 1.0, 0.0, 0.0, 0.0)
+            if stress_controlled:
+                raw = self.moduli_owchirp_stress_controlled_corrected(
+                    time, strain, stress, fs, om1, om2, *identity
+                )
+            else:
+                raw = self.moduli_owchirp_strain_controlled_corrected(
+                    strain, stress, fs, om1, om2, 1.0, 1.0, 0.0
+                )
+            raw_modulus = raw[3] + 1j * raw[4]
+        else:
+            raw_modulus = storage + 1j * loss
+
+        if stress_controlled and frequency.size:
+            inertia_dominated = np.degrees(np.angle(raw_modulus)) % 360.0 > _RAW_PHASE_LIMIT_DEG
+            if inertia_dominated.any():
+                _logger.warning(
+                    "%s: raw phase angle exceeds %.0f° (inertia dominated) above %.3g rad/s; "
+                    "corrected moduli there are unreliable (Hudson-Kershaw et al. 2024).",
+                    target.conditions.get("method", "OWChirp step"),
+                    _RAW_PHASE_LIMIT_DEG,
+                    frequency[inertia_dominated].min(),
+                )
 
         compliance_j = constants[3] * constants[1] / constants[0] if corrected else 0.0
         g_max = 1 / compliance_j if compliance_j > 0 else float("inf")
@@ -1326,7 +1562,11 @@ class OWChirpAnalysis(MeasurementTransform):
         target.add_detail("correction_constants_missing", k["missing"] if corrected else None)
         target.add_detail("instrument_compliance", compliance_j if corrected else None)
         target.add_detail("G_max", g_max if corrected else None)
-        return frequency, strain_ft, stress_ft, storage, loss, storage + 1j * loss
+        target.add_detail("phase_delay_ms", phase_delay_ms)
+        target.add_detail(
+            "inertia_coefficient", constants[2] * constants[0] / constants[1] if corrected else 0.0
+        )
+        return frequency, strain_ft, stress_ft, storage, loss, storage + 1j * loss, raw_modulus
 
     def _apply(self, target: Any, **kwargs: Any) -> Any:
         """Analyse Arbitrary Wave and Frequency Chirp steps; return others unchanged."""
@@ -1415,6 +1655,7 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
+            raw_modulus,
         ) = self._compute_moduli(
             target,
             original_dataset,
@@ -1425,6 +1666,17 @@ class OWChirpAnalysis(MeasurementTransform):
             initial_frequency,
             final_frequency,
         )
+        if target.details["control_mode"] == "stress":
+            leading_wait = wave_data["wave 1"]["coef"] == [0.0]
+            self._check_stress_controlled_protocol(
+                target,
+                method_key,
+                time,
+                strain_rate[mask],
+                (waiting_time if leading_wait else 0.0) + oscillation_period,
+                oscillation_period,
+                final_frequency,
+            )
 
         target.datasets = self._build_output_datasets(
             original_dataset,
@@ -1438,6 +1690,7 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
+            raw_modulus,
         )
 
         target.add_detail("strain_applied", strain_applied)
@@ -1453,6 +1706,56 @@ class OWChirpAnalysis(MeasurementTransform):
         return target
 
     @staticmethod
+    def _check_stress_controlled_protocol(
+        target: Any,
+        step: str,
+        time: np.ndarray,
+        strain_rate_window: np.ndarray,
+        chirp_end: float,
+        oscillation_period: float,
+        final_frequency: float,
+    ) -> None:
+        r"""Record and log the σOWCh protocol checks of Hudson-Kershaw et al. (2024).
+
+        ``post_chirp_rest`` is the record length after the chirp (s);
+        ``end_strain_rate_ratio`` is the final |strain rate| relative to its
+        maximum (a moving sample at the end of the record gives truncation
+        ripples); ``oversampling_ratio`` is
+        :math:`R = \pi N/(\omega_{2}(T + t_{rest}))` for the
+        :math:`N = 1024`-point arbitrary-wave look-up table.
+        """
+        post_chirp_rest = max(float(time[-1] - chirp_end), 0.0)
+        rate = np.abs(strain_rate_window)
+        end_rate_ratio = float(rate[-1] / rate.max()) if rate.size and rate.max() > 0 else 0.0
+        if end_rate_ratio > _END_STRAIN_RATE_LIMIT:
+            _logger.warning(
+                "%s: the strain is still moving at the end of the record "
+                "(|dγ/dt| = %.1f %% of its maximum, post-chirp rest %.2f s). Add a "
+                "zero-stress rest of about 1 s after the chirp to avoid truncation ripples.",
+                step,
+                100 * end_rate_ratio,
+                post_chirp_rest,
+            )
+
+        oversampling_ratio = float(
+            np.pi
+            * _DHR_LOOKUP_TABLE_SIZE
+            / (final_frequency * (oscillation_period + post_chirp_rest))
+        )
+        if oversampling_ratio < _MIN_OVERSAMPLING_RATIO:
+            _logger.info(
+                "%s: wave look-up-table oversampling ratio R = %.2f < %.0f; consider a "
+                "shorter chirp or a lower final frequency.",
+                step,
+                oversampling_ratio,
+                _MIN_OVERSAMPLING_RATIO,
+            )
+
+        target.add_detail("post_chirp_rest", post_chirp_rest)
+        target.add_detail("end_strain_rate_ratio", end_rate_ratio)
+        target.add_detail("oversampling_ratio", oversampling_ratio)
+
+    @staticmethod
     def _build_output_datasets(
         raw_dataset: Any,
         time: np.ndarray,
@@ -1465,8 +1768,10 @@ class OWChirpAnalysis(MeasurementTransform):
         storage_modulus: np.ndarray,
         loss_modulus: np.ndarray,
         complex_modulus: np.ndarray,
+        raw_modulus: np.ndarray,
     ) -> list[Any]:
         """Build the frequency-domain dataset and the raw + baseline-corrected time dataset."""
+        raw_phase_angle = np.degrees(np.angle(raw_modulus)) % 360.0
         complex_viscosity = np.sqrt(storage_modulus**2 + loss_modulus**2) / frequency_radians
 
         dataset_fourier_space = one_d_composite_dataset.OneDimensionalCompositeDataset(
@@ -1480,6 +1785,9 @@ class OWChirpAnalysis(MeasurementTransform):
                 frequency_radians / (2 * np.pi),
                 loss_modulus / storage_modulus,
                 complex_viscosity,
+                raw_modulus.real,
+                raw_modulus.imag,
+                raw_phase_angle,
             ],
             data_array_names=[
                 "angular frequency",
@@ -1491,8 +1799,24 @@ class OWChirpAnalysis(MeasurementTransform):
                 "frequency_hz",
                 "tan(delta)",
                 "complex viscosity",
+                "raw storage modulus",
+                "raw loss modulus",
+                "raw phase angle",
             ],
-            data_array_units=["rad/s", "a.u.", "a.u.", "Pa", "Pa", "Pa", "Hz", "", "Pa s"],
+            data_array_units=[
+                "rad/s",
+                "a.u.",
+                "a.u.",
+                "Pa",
+                "Pa",
+                "Pa",
+                "Hz",
+                "",
+                "Pa s",
+                "Pa",
+                "Pa",
+                "°",
+            ],
             default_independent_name="angular frequency",
             default_dependent_name="storage modulus",
             source="Dataset in frequency space",
@@ -1579,6 +1903,7 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
+            raw_modulus,
         ) = self._compute_moduli(
             target,
             original_dataset,
@@ -1602,6 +1927,7 @@ class OWChirpAnalysis(MeasurementTransform):
             storage_modulus,
             loss_modulus,
             complex_modulus,
+            raw_modulus,
         )
 
         target.add_detail("waiting_time", waiting_time)

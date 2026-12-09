@@ -76,7 +76,29 @@ Perego (2025) [#ref-Perego2025]_.
    :math:`G'` or :math:`G''` exceeds :math:`0.1\,G_{\max}`, above which
    the correction becomes unreliable.
 
+   **Phase delay (stress control).** A time delay :math:`\varepsilon`
+   between the recorded stress and strain rotates the measured modulus,
+   :math:`G^{*}_{m}e^{i\omega\varepsilon}`, and leaks part of the large
+   inertia term :math:`I\omega^{2}` into :math:`G''` (Angerman et al.,
+   2026). ``OWChirpAnalysis(phase_delay_ms=...)`` removes it before the
+   inertia correction; calibrate it once per instrument and protocol with
+   ``OWChirpAnalysis.calibrate_phase_delay`` against a discrete frequency
+   sweep on the same sample. ``OWChirpAnalysis.phase_correct`` applies the
+   same correction to moduli already inertia corrected by TRIOS. The
+   uncorrected modulus is kept in the ``raw storage modulus``,
+   ``raw loss modulus`` and ``raw phase angle`` columns; a raw phase above
+   175° (inertia dominated) is logged as a warning. Stress-controlled
+   Arbitrary Wave steps also record the protocol checks of Hudson-Kershaw
+   et al. (2024) in ``details``: ``post_chirp_rest``,
+   ``end_strain_rate_ratio`` and ``oversampling_ratio``.
+
    References:
+
+   * P. Angerman, L. Faulhammer, L. Bauer, J. Haeberle and D. J. Curtis,
+     "Instrument phase errors and inertial leakage in optimally windowed
+     chirp (OWCh) rheometry", *Rheol. Acta* **65**, 735–744 (2026).
+     `doi:10.1007/s00397-026-01580-9
+     <https://doi.org/10.1007/s00397-026-01580-9>`_
 
    * M. T. Hossain, C. W. Macosko, G. H. McKinley and R. H. Ewoldt,
      "Instrument stiffness

@@ -37,6 +37,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Pa/g.cm are converted.
 - A warning is logged when the measured G' or G'' exceeds 0.1·G_max, the
   limit above which the compliance correction is unreliable (Hossain et al.).
+- `OWChirpAnalysis(phase_delay_ms=...)` removes a stress-to-strain time delay
+  from stress-controlled (HR/DHR) chirps before the inertia correction
+  (Angerman et al., Rheol. Acta 65, 735-744, 2026); otherwise the inertia term
+  leaks into G''. `correct_instrument_effects` and
+  `moduli_owchirp_stress_controlled_corrected` take `phase_delay` (s). New
+  `OWChirpAnalysis.calibrate_phase_delay` fits the delay against a discrete
+  frequency sweep, and `OWChirpAnalysis.phase_correct` corrects moduli already
+  inertia corrected by TRIOS. The delay used is in `details["phase_delay_ms"]`.
+- The OWChirp frequency dataset keeps the uncorrected modulus in
+  `raw storage modulus`, `raw loss modulus` and `raw phase angle`, with
+  `details["inertia_coefficient"]` (I·K_stress/K_strain, Pa·s²). Under stress
+  control a raw phase above 175° (inertia dominated) is logged as a warning.
+- Stress-controlled Arbitrary Wave steps record the σOWCh protocol checks of
+  Hudson-Kershaw et al. (2024): `details["post_chirp_rest"]`,
+  `details["end_strain_rate_ratio"]` (warning above 1 %) and
+  `details["oversampling_ratio"]` of the 1024-point wave table (info below 4).
 - `TriosRheoReader`: ARES-G3 Arbitrary Wave definitions (`Wave k True ...`
   with A-D variables) and Frequency Chirp steps without `Total length of
   chirp` (uses `Run time`) are parsed.
