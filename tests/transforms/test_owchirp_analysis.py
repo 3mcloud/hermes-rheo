@@ -628,3 +628,42 @@ def test_calibrate_phase_delay_recovers_delay():
 def test_calibrate_phase_delay_rejects_unusable_input(measurement, message):
     with pytest.raises(ValueError, match=message):
         OWChirpAnalysis.calibrate_phase_delay(measurement, [100.0, 200.0], [1.0, 1.0], [1.0, 1.0])
+
+
+def test_stress_controlled_arbitrary_wave_records_protocol_checks(datadir, caplog):
+    """σOWCh protocol checks (Hudson-Kershaw et al. 2024) for HR/DHR Arbitrary Wave steps only."""
+
+    def run(filename):
+        mset = TriosRheoReader().data_from_filepath(
+            datadir / filename, create_composite_datasets=True
+        )
+        caplog.clear()
+        with caplog.at_level("INFO", logger="hermes_rheo.transforms.owchirp_analysis"):
+            return OWChirpAnalysis()(mset).measurements, caplog.text
+
+    (dhr, *_), text = run("test_dhr30_trios_owchirp.txt")
+    # 1 s wait + 14 s chirp recorded up to 15 s: no rest after the chirp.
+    assert dhr.details["post_chirp_rest"] == 0.0
+    assert dhr.details["end_strain_rate_ratio"] < 0.01
+    np.testing.assert_allclose(dhr.details["oversampling_ratio"], np.pi * 1024 / (30.0 * 14.0))
+    assert "oversampling ratio" not in text
+
+    (aw, fc, _), text = run(HR30_FILE)
+    assert aw.details["oversampling_ratio"] < 4
+    assert "oversampling ratio R = 3.83 < 4" in text
+    assert "post_chirp_rest" not in fc.details  # built-in Frequency Chirp
+
+    (ares, *_), _ = run(ARES_G3_FILE)
+    assert "post_chirp_rest" not in ares.details
+
+
+def test_strain_still_moving_at_end_of_record_is_reported(caplog):
+    target = SimpleNamespace(details={})
+    target.add_detail = target.details.__setitem__
+    time = np.linspace(0, 15, 1500)
+    with caplog.at_level("WARNING", logger="hermes_rheo.transforms.owchirp_analysis"):
+        OWChirpAnalysis._check_stress_controlled_protocol(
+            target, "Arbitrary Wave - 1", time, np.cos(time), 15.0, 14.0, 30.0
+        )
+    assert target.details["end_strain_rate_ratio"] > 0.01
+    assert "still moving at the end of the record" in caplog.text

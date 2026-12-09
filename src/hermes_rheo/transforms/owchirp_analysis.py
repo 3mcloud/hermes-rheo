@@ -96,6 +96,16 @@ _G_MAX_FRACTION = 0.1
 #: stress-controlled measurement is inertia dominated.
 _RAW_PHASE_LIMIT_DEG = 175.0
 
+#: Arbitrary-wave look-up-table length of TA HR/DHR rheometers and the minimum
+#: oversampling ratio R = pi*N / (omega_2 * duration) recommended for it
+#: (Hudson-Kershaw et al. 2024).
+_DHR_LOOKUP_TABLE_SIZE = 1024
+_MIN_OVERSAMPLING_RATIO = 4.0
+
+#: Largest |strain rate| at the end of the record, relative to its maximum,
+#: below which the sample is taken as at rest after the chirp.
+_END_STRAIN_RATE_LIMIT = 0.01
+
 
 def _canonicalise_method(method_line: str) -> str:
     """Return the canonical, lower-cased form of a TRIOS step-name line.
@@ -228,6 +238,11 @@ class OWChirpAnalysis(MeasurementTransform):
     ``details["inertia_coefficient"]`` (:math:`I K_{stress}/K_{strain}`, Pa s²),
     ``details["strain_constant"]``,
     ``details["strain_constant_source"]`` and ``details["recorded_gap"]``.
+    Stress-controlled Arbitrary Wave steps also record the protocol checks of
+    [HudsonKershaw2024]_:
+    ``details["post_chirp_rest"]`` (s), ``details["end_strain_rate_ratio"]``
+    (a warning is logged above 1 %) and ``details["oversampling_ratio"]``
+    (logged below 4).
 
     Examples
     --------
@@ -1651,6 +1666,17 @@ class OWChirpAnalysis(MeasurementTransform):
             initial_frequency,
             final_frequency,
         )
+        if target.details["control_mode"] == "stress":
+            leading_wait = wave_data["wave 1"]["coef"] == [0.0]
+            self._check_stress_controlled_protocol(
+                target,
+                method_key,
+                time,
+                strain_rate[mask],
+                (waiting_time if leading_wait else 0.0) + oscillation_period,
+                oscillation_period,
+                final_frequency,
+            )
 
         target.datasets = self._build_output_datasets(
             original_dataset,
@@ -1678,6 +1704,56 @@ class OWChirpAnalysis(MeasurementTransform):
         target.add_detail("sampling_frequency", sampling_frequency)
 
         return target
+
+    @staticmethod
+    def _check_stress_controlled_protocol(
+        target: Any,
+        step: str,
+        time: np.ndarray,
+        strain_rate_window: np.ndarray,
+        chirp_end: float,
+        oscillation_period: float,
+        final_frequency: float,
+    ) -> None:
+        r"""Record and log the σOWCh protocol checks of Hudson-Kershaw et al. (2024).
+
+        ``post_chirp_rest`` is the record length after the chirp (s);
+        ``end_strain_rate_ratio`` is the final |strain rate| relative to its
+        maximum (a moving sample at the end of the record gives truncation
+        ripples); ``oversampling_ratio`` is
+        :math:`R = \pi N/(\omega_{2}(T + t_{rest}))` for the
+        :math:`N = 1024`-point arbitrary-wave look-up table.
+        """
+        post_chirp_rest = max(float(time[-1] - chirp_end), 0.0)
+        rate = np.abs(strain_rate_window)
+        end_rate_ratio = float(rate[-1] / rate.max()) if rate.size and rate.max() > 0 else 0.0
+        if end_rate_ratio > _END_STRAIN_RATE_LIMIT:
+            _logger.warning(
+                "%s: the strain is still moving at the end of the record "
+                "(|dγ/dt| = %.1f %% of its maximum, post-chirp rest %.2f s). Add a "
+                "zero-stress rest of about 1 s after the chirp to avoid truncation ripples.",
+                step,
+                100 * end_rate_ratio,
+                post_chirp_rest,
+            )
+
+        oversampling_ratio = float(
+            np.pi
+            * _DHR_LOOKUP_TABLE_SIZE
+            / (final_frequency * (oscillation_period + post_chirp_rest))
+        )
+        if oversampling_ratio < _MIN_OVERSAMPLING_RATIO:
+            _logger.info(
+                "%s: wave look-up-table oversampling ratio R = %.2f < %.0f; consider a "
+                "shorter chirp or a lower final frequency.",
+                step,
+                oversampling_ratio,
+                _MIN_OVERSAMPLING_RATIO,
+            )
+
+        target.add_detail("post_chirp_rest", post_chirp_rest)
+        target.add_detail("end_strain_rate_ratio", end_rate_ratio)
+        target.add_detail("oversampling_ratio", oversampling_ratio)
 
     @staticmethod
     def _build_output_datasets(
