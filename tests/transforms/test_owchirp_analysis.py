@@ -426,3 +426,73 @@ def test_dhr_reader_gives_one_wave_definition_per_step(datadir, filename):
     ]
     keys = [k for k in mset.measurements[0].details if k.startswith("Arbitrary Wave")]
     assert keys == steps
+
+
+def _synthetic_dhr_chirp(phase_delay=0.0, fs=500.0, w0=1.0, w1=50.0, duration=14.0):
+    """Chirp strain and the stress a DHR reports for a Kelvin-Voigt sample.
+
+    The stress includes the inertia and friction torques (converted with
+    K_stress/K_strain) and is time-stamped ``phase_delay`` s late,
+    G*_obs = G* e^{jωε} (Angerman et al. 2026).
+    """
+    G, eta = 1.0e5, 1.0e3
+    k = dict(K_stress=9.94718e6, K_strain=2.66667, I=2.29e-5, c=0.0, mu=2.77e-7)
+    alpha = np.log(w1 / w0) / duration
+    t_chirp = np.arange(0, duration, 1 / fs)
+    edge = 0.1 * duration / 2
+    window = np.ones_like(t_chirp)
+    rise, fall = t_chirp < edge, t_chirp > duration - edge
+    window[rise] = np.sin(np.pi * t_chirp[rise] / (2 * edge)) ** 2
+    window[fall] = np.sin(np.pi * (duration - t_chirp[fall]) / (2 * edge)) ** 2
+    chirp = 1e-3 * window * np.sin(w0 / alpha * (np.exp(alpha * t_chirp) - 1))
+    strain = np.concatenate([np.zeros(int(fs)), chirp, np.zeros(int(fs))])
+    time = np.arange(strain.size) / fs
+
+    n = 4 * strain.size
+    omega = 2 * np.pi * np.fft.rfftfreq(n, 1 / fs)
+    ratio = k["K_stress"] / k["K_strain"]
+    response = (
+        G + 1j * eta * omega + ratio * (-k["I"] * omega**2 + 1j * k["mu"] * omega)
+    ) * np.exp(1j * omega * phase_delay)
+    stress = np.fft.irfft(np.fft.rfft(strain, n) * response, n)[: strain.size]
+    return time, strain, stress, fs, (w0, w1), (G, eta), k
+
+
+def test_phase_delay_is_removed_before_inertia_correction():
+    """A stress/strain time delay is undone by ``phase_delay`` (Angerman et al. 2026)."""
+    eps = 1.5e-3
+    time, strain, stress, fs, (w0, w1), (G, eta), k = _synthetic_dhr_chirp(phase_delay=eps)
+    omega, _, _, gp, gpp, _, _ = OWChirpAnalysis.moduli_owchirp_stress_controlled_corrected(
+        time, strain, stress, fs, w0, w1, **k, phase_delay=eps
+    )
+    inside = (omega > 2 * w0) & (omega < w1 / 2)
+    np.testing.assert_allclose(gp[inside], G, rtol=0.01)
+    np.testing.assert_allclose(gpp[inside], eta * omega[inside], rtol=0.01)
+
+    # Without the phase correction the inertia term leaks into G''.
+    _, _, _, _, gpp0, _, _ = OWChirpAnalysis.moduli_owchirp_stress_controlled_corrected(
+        time, strain, stress, fs, w0, w1, **k
+    )
+    assert np.max(np.abs(gpp0[inside] / (eta * omega[inside]) - 1)) > 0.1
+
+
+def test_phase_delay_ms_applies_to_corrected_stress_controlled_steps_only(datadir):
+    def run(**kwargs):
+        mset = TriosRheoReader().data_from_filepath(
+            datadir / HR30_FILE, create_composite_datasets=True
+        )
+        return OWChirpAnalysis(**kwargs)(mset).measurements[0]
+
+    base, delayed = run(), run(phase_delay_ms=1.0)
+    assert base.details["phase_delay_ms"] == 0.0
+    assert delayed.details["phase_delay_ms"] == 1.0
+    base_cols, delayed_cols = _columns(base.datasets[0]), _columns(delayed.datasets[0])
+    assert not np.allclose(base_cols["loss modulus"], delayed_cols["loss modulus"])
+
+    for kwargs in ({"control_mode": "strain"}, {"instrument_correction": False}):
+        ignored = run(phase_delay_ms=1.0, **kwargs)
+        assert ignored.details["phase_delay_ms"] == 0.0
+        reference = _columns(run(**kwargs).datasets[0])
+        np.testing.assert_array_equal(
+            _columns(ignored.datasets[0])["loss modulus"], reference["loss modulus"]
+        )
