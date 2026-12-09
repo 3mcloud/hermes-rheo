@@ -5,13 +5,28 @@ Recovery rheology decomposes the total shear strain of a viscoelastic
 material into a **recoverable** (elastic) part and an **unrecoverable**
 (viscous / plastic) part,
 
-.. math:: \gamma_{tot} = \gamma_{rec} + \gamma_{unrec}.
+.. math:: \gamma(t) = \gamma_{rec}(t) + \gamma_{unrec}(t).
 
-Each component defines its own material function: the recoverable modulus
-:math:`G_{rec} = \sigma / \gamma_{rec}` (the inverse of the steady-state /
-recoverable compliance) and the flow viscosity
-:math:`\eta_{flow} = \sigma / \dot\gamma_{unrec}` [1]_ [2]_ [3]_. The
-transform supports two protocols and returns piblin datasets: a
+The recoverable strain is measured directly from the material's
+perspective: a strain- or stress-controlled deformation is applied and,
+after a prescribed time, the shear stress is set to zero, allowing the material to
+recover to its equilibrium state at the time of interest. Each component
+defines its own material function. For step-function recovery, these are the
+recoverable modulus :math:`G_{rec} = \sigma / \gamma_{rec}`, the inverse of
+the steady-state (recoverable) compliance, and the flow viscosity
+:math:`\eta_{flow} = \sigma / \dot\gamma_{unrec}` [2]_ [4]_. For oscillatory
+recovery, the material functions are the decomposed moduli
+:math:`G'_{solid}`, :math:`G''_{solid}` and :math:`G''_{fluid}`. Similar to
+the traditional dynamic moduli :math:`G'` and :math:`G''`, in which
+:math:`G'` represents the total energy stored per cycle and :math:`G''` the
+total energy dissipated per cycle [5]_, the decomposed moduli have their own
+time-averaged energetic definitions. Instead of looking at the deformation in
+a total representation described by the dynamic moduli, the decomposition of
+strain allows experimentalists to decompose the energy exchange into more
+detailed representations of energy storage and dissipation due to
+viscoelastic solid-like (:math:`G'_{solid}`, :math:`G''_{solid}`) and
+fluid-like (:math:`G''_{fluid}`) contributions [1]_ [3]_.
+The transform supports two protocols and returns piblin datasets: a
 :class:`RecoveryRheologyMeasurementSet` whose measurements hold the computed
 curves and whose ``details`` hold the parameters and scalar results.
 
@@ -20,47 +35,63 @@ Symbols
 :math:`t` time [s]; :math:`\omega` angular frequency [rad/s];
 :math:`\gamma` shear strain [-]; :math:`\dot\gamma` shear rate [1/s];
 :math:`\sigma` shear stress [Pa]; :math:`G'`, :math:`G''` storage and loss
-moduli [Pa]. Subscripts: tot (total), rec (recoverable), unrec
-(unrecoverable), FT (Fourier transform of the stress response).
+moduli [Pa]; :math:`t_{exp}` duration of the deformation [s];
+:math:`t_{rec}` recovery time [s]. Subscripts: tot (total), rec (recoverable),
+unrec (unrecoverable), solid (= rec), fluid (= unrec), FT (Fourier
+transform of the stress response).
 
 Oscillatory method (oscillatory recovery, OCR)
 ----------------------------------------------
 The derivations follow Donley et al. [3]_.
 
-1. Consecutive measurements are paired as forward/reverse oscillations with
-   input positive and negative strain amplitude: (1, 2), (3, 4), ... An
-   unpaired last measurement is used alone.
-2. The paired waveforms are averaged as (A - B) / 2, where A is the forward
-   and B the reverse raw data, to eliminate material drift: the response
-   that is odd in strain is kept and drift that does not change sign
-   cancels. The result is centred on the mean of the final oscillation
+Recovery tests interrupt an oscillation of amplitude :math:`\gamma_0` and
+angular frequency :math:`\omega` at different points of the cycle, after
+ensuring steady alternance.
+
+1. Consecutive measurements are paired as forward (:math:`\gamma_0^{[+]}`)
+   and reverse (:math:`\gamma_0^{[-]}`) runs with input positive and
+   negative strain amplitude and the same experimental duration: (1, 2),
+   (3, 4), ... An unpaired last measurement is used alone.
+2. The sign-corrected responses of a pair are averaged as (A - B) / 2,
+   where A is the forward and B the reverse raw data, which removes
+   potential material drift and directional artifacts: the response that is
+   odd in strain is kept and drift that does not change sign cancels. The result is centred on the mean of the final oscillation
    interval.
 3. The averaged stress response is converted into the frequency-domain
    moduli :math:`G'_{FT}` and :math:`G''_{FT}` by a Fourier transform (FFT,
    harmonic bin ``n_osc``).
 4. A closed half-period loop is built from the paired strain, recoverable
-   strain and stress, and is mirrored (:math:`x(t + \pi/\omega) = -x(t)`)
-   to form the second half-period, completing the full period used to
-   calculate the decomposed moduli. After periodic differentiation, the
-   cycle-averaged energies give the energy-informed dynamic moduli,
-   determined from the total strain, and the energy-informed decomposed
+   strain and stress. The half-cycle period is mirrored
+   (:math:`x(t + \pi/\omega) = -x(t)`), owing to the prior confirmation of
+   steady alternance through the application of sinusoidal oscillation, to
+   complete the cycle and calculate the decomposed moduli. After periodic
+   differentiation, the cycle-averaged energies give the traditional
+   dynamic moduli :math:`G'_{tot}` and :math:`G''_{tot}`, determined from
+   the total strain [5]_, and the decomposed
    moduli :math:`G'_{solid} = G'_{rec}`, :math:`G''_{solid} = G''_{rec}`
    and :math:`G''_{fluid} = G''_{unrec}`, determined from the recoverable
    (elastic) and unrecoverable (fluid) contributions. With
-   :math:`\gamma_0` the total-strain amplitude, :math:`G'_x = 4 \langle
-   \gamma_x \sigma / 2 \rangle / \gamma_0^2` and :math:`G''_x = 2 \langle
-   \dot\gamma_x \sigma \rangle / (\omega \gamma_0)^2` for :math:`x` in
-   {tot, unrec, rec}.
+   :math:`\gamma_0` the total-strain amplitude and :math:`\langle\cdot\rangle`
+   the average over one period, :math:`G'_x = 2 \langle \gamma_x \sigma
+   \rangle / \gamma_0^2` and :math:`G''_x = 2 \langle \dot\gamma_x \sigma
+   \rangle / (\omega \gamma_0^2)` for :math:`x` in {tot, solid, fluid}
+   [1]_ [6]_.
+   :math:`G'_{solid}` measures solid-like energy storage, :math:`G''_{solid}`
+   returns solid-like dissipation and :math:`G''_{fluid}` gives fluid-like
+   dissipation. The total moduli reproduce the values determined from
+   Fourier analysis, :math:`G'_{FT}` and :math:`G''_{FT}`.
 5. The transient total, recoverable and unrecoverable strains give the
    traditional and recovery Lissajous curves.
 
 Step-function method
 --------------------
-Each step is a strain- or stress-controlled deformation followed by a
-stress-controlled (zero-stress) recovery step. The duration of the
-deformation is iterated to map the recoverable and unrecoverable responses
-throughout the experimental period [2]_. Step strain, creep and start-up
-shear are examples.
+Each step is a strain- or stress-controlled deformation of duration
+:math:`t_{exp}` followed by a stress-controlled (zero-stress) recovery step.
+Iterating :math:`t_{exp}` maps the recoverable and unrecoverable responses
+and their rates throughout the experimental period, which give
+:math:`G_{rec}(t) = \sigma(t) / \gamma_{rec}(t)` and
+:math:`\eta_{flow}(t) = \sigma(t) / \dot\gamma_{unrec}(t)` [2]_ [4]_. Step
+strain, creep and start-up shear differ only in the controlled variable.
 
 1. Strain- or stress-controlled deformation blocks (non-zero stress) are
    identified in a stepwise measurement and classified as positive or
@@ -71,6 +102,8 @@ shear are examples.
    measured in one direction only is used alone. The recoverable strain of a
    step is :math:`\gamma_{rec} = \gamma_{tot} - \gamma_{unrec}`, where
    :math:`\gamma_{unrec}` is the strain left after recovery at zero stress.
+   During recovery,
+   :math:`\gamma_{rec}(t_{rec}) = \gamma(t_{exp}) - \gamma(t_{exp} + t_{rec})`.
 
 References
 ----------
@@ -86,6 +119,15 @@ References
    Elucidating the G'' overshoot in soft materials with a yield transition
    via a time-resolved experimental strain decomposition. Proceedings of the
    National Academy of Sciences 117(36), 21945-21952.
+.. [4] Shi, J. and Rogers, S. A. (2023). The benefits of a formalism built
+   on recovery: Theory, experiments, and modeling. Journal of Non-Newtonian
+   Fluid Mechanics 321, 105113. doi:10.1016/j.jnnfm.2023.105113.
+.. [5] Tschoegl, N. W. (1989). The Phenomenological Theory of Linear
+   Viscoelastic Behavior. Springer, Berlin. doi:10.1007/978-3-642-73602-5.
+.. [6] Burgeson, E. M. and Rogers, S. A. (2024). The mathematics of
+   oscillatory recovery rheology with applications to experiments, the
+   Cox-Merz rules, and the nonlinear modeling of common amplitude sweep
+   behaviors. Rheologica Acta 63, 423-442. doi:10.1007/s00397-024-01448-w.
 
 Examples
 --------
@@ -110,6 +152,8 @@ import piblin.data.data_collections.experiment_set as experiment_set
 import piblin.data.datasets.abc.split_datasets.one_dimensional_composite_dataset as one_d_composite_dataset
 from piblin.data import Measurement, MeasurementSet
 from piblin.transform.abc.measurement_set_transform import MeasurementSetTransform
+
+from hermes_rheo.visualization import style
 
 
 def _drop_invalid(*arrays: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -220,7 +264,7 @@ class RecoveryRheologyResult:
         ``[G'_tot, G'_unrec, G'_rec, G''_tot, G''_unrec, G''_rec]``.
     raw_mod : numpy.ndarray or None
         The same six moduli [Pa], each normalised by the amplitude of its own
-        strain or strain rate.
+        strain.
     decomp_waveform : numpy.ndarray or None
         Closed decomposition loop with columns ``[t, gamma_tot, gamma_unrec,
         gamma_rec, rate_tot, rate_unrec, rate_rec, sigma]`` (s, -, -, -, 1/s,
@@ -364,7 +408,7 @@ class RecoveryRheologyResult:
 
         return path
 
-    def plot_lissajous(self, figsize=(6, 4)):
+    def plot_lissajous(self, figsize=style.FIGSIZE):
         """
         Plot stress versus total, recoverable, and unrecoverable responses.
 
@@ -373,7 +417,7 @@ class RecoveryRheologyResult:
 
         Parameters
         ----------
-        figsize : tuple of float, default (6, 4)
+        figsize : tuple of float, default ``style.FIGSIZE``
             Size of each figure.
 
         Returns
@@ -417,26 +461,22 @@ class RecoveryRheologyResult:
             cols, xlabels, titles, labels, color_pairs
         ):
             fig, ax = plt.subplots(figsize=figsize)
-            ax.plot(decomp[f_idx, col], decomp[f_idx, 7], lw=1.5, color=cf, label=lf)
-            ax.plot(decomp[r_idx, col], decomp[r_idx, 7], lw=1.5, color=cr, label=lr)
-            ax.set_xlabel(xlabel)
-            ax.set_ylabel("Stress [Pa]")
-            ax.set_title(title)
-            ax.legend()
-            ax.grid(True, alpha=0.3)
+            ax.plot(decomp[f_idx, col], decomp[f_idx, 7], lw=style.LINEWIDTH, color=cf, label=lf)
+            ax.plot(decomp[r_idx, col], decomp[r_idx, 7], lw=style.LINEWIDTH, color=cr, label=lr)
+            _style_recovery_axes(ax, xlabel, "Stress [Pa]", title)
             fig.tight_layout()
             figs.append(fig)
             axes.append(ax)
 
         return figs, axes
 
-    def plot_step_results(self, figsize=(8, 5), quantity="strain"):
+    def plot_step_results(self, figsize=style.FIGSIZE, quantity="strain"):
         """
         Plot total, unrecoverable and recoverable strain (or strain rate) versus experimental time.
 
         Parameters
         ----------
-        figsize : tuple of float, default (8, 5)
+        figsize : tuple of float, default ``style.FIGSIZE``
             Figure size.
         quantity : {"strain", "rate"}, default "strain"
             Plot the strains or their rates with respect to experimental time.
@@ -458,33 +498,36 @@ class RecoveryRheologyResult:
             cols, name, unit = (7, 8, 6), "strain rate", "[1/s]"
 
         fig, ax = plt.subplots(figsize=figsize)
-        ax.plot(t, data[:, cols[0]], "o-", color="C0", label=f"Unrecoverable {name}")
-        ax.plot(t, data[:, cols[1]], "s-", color="C1", label=f"Recoverable {name}")
-        ax.plot(t, data[:, cols[2]], "^--", color="C2", alpha=0.5, label=f"Total {name}")
-        ax.set_xlabel("Experimental time [s]")
-        ax.set_ylabel(f"{name.capitalize()} {unit}")
-        ax.legend(frameon=False)
-        ax.set_title(f"Step-function recovery: {name} vs experimental time")
-        ax.grid(True, alpha=0.3)
+        line = {"lw": style.LINEWIDTH, "ms": style.MARKERSIZE}
+        ax.plot(t, data[:, cols[0]], "o-", color="C0", label=f"Unrecoverable {name}", **line)
+        ax.plot(t, data[:, cols[1]], "s-", color="C1", label=f"Recoverable {name}", **line)
+        ax.plot(t, data[:, cols[2]], "^--", color="C2", alpha=0.5, label=f"Total {name}", **line)
+        _style_recovery_axes(
+            ax,
+            "Experimental time [s]",
+            f"{name.capitalize()} {unit}",
+            f"Step-function recovery: {name} vs experimental time",
+        )
         fig.tight_layout()
         return fig, ax
 
-    def plot_transient(self, figsize=(10, 6), direction="both", logx=True):
+    def plot_transient(self, figsize=style.FIGSIZE, direction="both", logx=True):
         r"""
-        Plot transient recoverable strain versus recovery time.
+        Plot transient recovered strain versus recovery time.
 
         Shows how much strain has been recovered as a function of recovery
         time for each stepwise deformation,
-        :math:`\gamma_{rec}(t_r) = \gamma_{tot}(t_{exp}) - \gamma(t_r)`, where
-        :math:`t_{exp}` is the end of the deformation and :math:`t_r` the
+        :math:`\gamma_{rec}(t_{rec}) = \gamma(t_{exp}) - \gamma(t_{exp} + t_{rec})`, where
+        :math:`t_{exp}` is the end of the deformation and :math:`t_{rec}` the
         recovery time measured from it. It starts at 0 and approaches the
         recoverable strain of the step, so the instantaneous recoil before
         the first recovery point is included. Curves are coloured by
-        deformation duration.
+        deformation duration (colour bar); solid and dashed lines are the
+        positive and negative steps.
 
         Parameters
         ----------
-        figsize : tuple of float, default (10, 6)
+        figsize : tuple of float, default ``style.FIGSIZE``
             Figure size.
         direction : {"pos", "neg", "both"}, default "both"
             Step directions to include.
@@ -554,17 +597,28 @@ class RecoveryRheologyResult:
             ct = c["creep_time"][-1] - c["creep_time"][0] if c["creep_time"].size > 1 else 0
             color = cmap((ct - t_min) / (t_max - t_min))
 
-            sign_label = "+" if c["sign"] > 0 else "−"
-            label = f"$t_\\mathrm{{step}}$ = {ct:.1f} s ({sign_label})"
-            ax.plot(rec_t_shifted, gamma_rec_transient, color=color, lw=1.2, alpha=0.8, label=label)
+            linestyle = "-" if c["sign"] > 0 else "--"
+            ax.plot(
+                rec_t_shifted, gamma_rec_transient, color=color, ls=linestyle, lw=1.5, alpha=0.8
+            )
 
         if logx:
             ax.set_xscale("log")
-        ax.set_xlabel("Recovery time [s]")
-        ax.set_ylabel("Recoverable strain [-]")
-        ax.set_title("Transient recoverable strain vs recovery time")
-        ax.legend(fontsize="small", frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1.0))
-        ax.grid(True, alpha=0.3)
+        mappable = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(t_min, t_max))
+        colorbar = fig.colorbar(mappable, ax=ax, pad=0.02)
+        colorbar.set_label(r"$t_\mathrm{exp}$ [s]", fontsize=style.LABEL_SIZE)
+        colorbar.ax.tick_params(labelsize=style.LABEL_SIZE)
+        signs = {c["sign"] > 0 for c in curves if c["rec_time"].size}
+        for positive, linestyle, label in ((True, "-", "+ step"), (False, "--", "− step")):
+            if positive in signs:
+                ax.plot([], [], color="0.3", ls=linestyle, lw=1.5, label=label)
+        _style_recovery_axes(
+            ax,
+            "Recovery time [s]",
+            "Recovered strain [-]",
+            "Transient recovered strain vs recovery time",
+            loc="lower right",
+        )
         fig.tight_layout()
         return fig, ax
 
@@ -635,6 +689,11 @@ class RecoveryRheology(MeasurementSetTransform):
     stress_zero_tol : float, default 1e-10
         Stress magnitude [Pa] below which stress is treated as zero, which
         marks the recovery blocks (step only).
+    max_step_duration : float, optional
+        Longest loading-step duration :math:`t_\mathrm{exp}` [s] to analyse
+        (step only). Longer steps, and their transient recoveries, are
+        excluded, for example when recovery was incomplete or the response
+        is dominated by scatter. If None, all steps are used.
 
     References
     ----------
@@ -662,6 +721,7 @@ class RecoveryRheology(MeasurementSetTransform):
         k_step: int = 1,
         omega: float | None = None,
         stress_zero_tol: float = 1e-10,
+        max_step_duration: float | None = None,
         *args,
         **kwargs,
     ):
@@ -673,6 +733,7 @@ class RecoveryRheology(MeasurementSetTransform):
         self.k_step = k_step
         self.omega = omega
         self.stress_zero_tol = stress_zero_tol
+        self.max_step_duration = max_step_duration
         self.result: RecoveryRheologyResult | None = None
         self._transient_curves: list[dict[str, Any]] = []
 
@@ -724,6 +785,8 @@ class RecoveryRheology(MeasurementSetTransform):
                     "stress_zero_tol": float(self.stress_zero_tol),
                 }
             )
+            if self.max_step_duration is not None:
+                details["max_step_duration"] = float(self.max_step_duration)
         return details
 
     _MODULUS_NAMES = (
@@ -1209,7 +1272,7 @@ class RecoveryRheology(MeasurementSetTransform):
 
             mod_tot_data[ii, 0] = stress_AB[1] / strain_AB[1]
             if np.isfinite(omega_i) and omega_i > 0:
-                mod_tot_data[ii, 1] = stress_AB[0] / (strain_AB[1] * omega_i)
+                mod_tot_data[ii, 1] = stress_AB[0] / strain_AB[1]
 
         return avg_data, recov_anal_data, mod_tot_data, num_pairs, omega_list
 
@@ -1385,14 +1448,14 @@ class RecoveryRheology(MeasurementSetTransform):
         trad_mod = np.concatenate(
             [
                 4.0 * avg_nrg_s / (rec_anal_amp[0] ** 2),
-                2.0 * avg_nrg_d_dot / ((rec_anal_amp[0] * omega) ** 2),
+                2.0 * avg_nrg_d_dot / (omega * rec_anal_amp[0] ** 2),
             ]
         )
 
         raw_mod = np.concatenate(
             [
                 4.0 * avg_nrg_s / (rec_anal_amp[0:3] ** 2),
-                2.0 * avg_nrg_d_dot / (rec_anal_amp[3:6] ** 2),
+                2.0 * avg_nrg_d_dot / (rec_anal_amp[0:3] ** 2 * omega),
             ]
         )
 
@@ -1437,6 +1500,16 @@ class RecoveryRheology(MeasurementSetTransform):
         if not rows_pos and not rows_neg or all_recovery_nan:
             rows_pos, rows_neg = self._extract_step_blocks_merged(measurements)
 
+        if self.max_step_duration is not None:
+            t_max = self.max_step_duration
+            rows_pos = [r for r in rows_pos if r[1] <= t_max]
+            rows_neg = [r for r in rows_neg if r[1] <= t_max]
+            self._transient_curves = [
+                c
+                for c in self._transient_curves
+                if not c["creep_time"].size or c["creep_time"][-1] <= t_max
+            ]
+
         if not rows_pos and not rows_neg:
             raise ValueError("No valid step-function recovery blocks found.")
 
@@ -1455,6 +1528,7 @@ class RecoveryRheology(MeasurementSetTransform):
                 "n_pos": arr_pos.shape[0],
                 "n_neg": arr_neg.shape[0],
                 "stress_zero_tol": self.stress_zero_tol,
+                "max_step_duration": self.max_step_duration,
                 "transient_curves": getattr(self, "_transient_curves", []),
             },
         )
@@ -1851,11 +1925,20 @@ def batch_oscillatory_recovery(
     return pd.DataFrame(rows).sort_values("strain_amplitude").reset_index(drop=True)
 
 
+def _style_recovery_axes(ax, xlabel, ylabel, title, loc="best"):
+    """Apply the shared labels, title and legend style to a recovery plot."""
+    ax.set_xlabel(xlabel, fontsize=style.LABEL_SIZE)
+    ax.set_ylabel(ylabel, fontsize=style.LABEL_SIZE)
+    ax.set_title(title, fontsize=style.TITLE_SIZE)
+    ax.tick_params(which="both", labelsize=style.LABEL_SIZE)
+    ax.legend(fontsize=style.LEGEND_SIZE, frameon=False, loc=loc)
+
+
 def plot_decomposed_moduli(
     summary: pd.DataFrame,
     x_axis: str = "strain",
     title: str | None = None,
-    figsize: tuple[float, float] = (6, 4),
+    figsize: tuple[float, float] = style.FIGSIZE,
 ):
     """
     Plot G'_solid, G''_solid and G''_fluid against the oscillation amplitude.
@@ -1892,16 +1975,14 @@ def plot_decomposed_moduli(
         ("loss_modulus_fluid", "^-", r"$G''_{\mathrm{fluid}}$"),
     )
     for column, marker, label in series:
-        axis.plot(x_values, summary[column], marker, label=label)
+        axis.plot(
+            x_values, summary[column], marker, label=label, lw=style.LINEWIDTH, ms=style.MARKERSIZE
+        )
 
     axis.set_xscale("log")
     axis.set_yscale("log")
-    axis.set_xlabel(x_label)
-    axis.set_ylabel("Modulus [Pa]")
     if title is None:
         title = rf"$\omega = {summary['omega'].median():.3g}$ rad/s"
-    axis.set_title(title)
-    axis.legend(frameon=False)
-    axis.grid(True, which="both", alpha=0.3)
+    _style_recovery_axes(axis, x_label, "Modulus [Pa]", title)
     figure.tight_layout()
     return figure, axis

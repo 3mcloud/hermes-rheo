@@ -56,6 +56,16 @@ def test_step_returns_piblin_measurements(protocol):
     assert "unrecoverable strain rate" in step.datasets[0].data_array_names
 
 
+def test_max_step_duration_excludes_long_steps():
+    data = _load("mcr702e_rheocompass_startup_shear_recovery.csv")
+    out = RecoveryRheology(method="step", max_step_duration=15.0)(data)
+    t_exp = out.result.recov_anal_data[:, 0]
+    assert np.allclose(t_exp, [2, 5, 8, 10, 15])
+    assert all(c["creep_time"][-1] <= 15.0 for c in out.result.metadata["transient_curves"])
+    assert len(out.result.metadata["transient_curves"]) == 10
+    assert out.measurements[0].details["max_step_duration"] == 15.0
+
+
 def test_step_blocks_are_paired_by_duration():
     from hermes_rheo.transforms.recovery_rheology import _average_by_duration
 
@@ -94,3 +104,44 @@ def test_transient_recovered_strain_is_measured_from_end_of_deformation():
     assert np.isclose(t_r[1], curve["rec_time"][0] - curve["creep_time"][-1])
     assert np.isclose(gamma_rec[1], abs(curve["creep_strain"][-1] - curve["rec_strain"][0]))
     assert gamma_rec[1] > 1.0
+
+
+def test_oscillatory_loss_moduli_have_units_of_pa():
+    # Linear Maxwell response at omega != 1 so that a spurious 1/omega shows up.
+    omega, gamma0, g_mod, eta = 0.5, 0.1, 1000.0, 1600.0
+    lam = eta / g_mod
+    gp = g_mod * (omega * lam) ** 2 / (1 + (omega * lam) ** 2)
+    gpp = g_mod * omega * lam / (1 + (omega * lam) ** 2)
+    t = np.linspace(0.0, 1.5 * 2 * np.pi / omega, 1201)
+    gamma = gamma0 * np.sin(omega * t)
+    sigma = gamma0 * (gp * np.sin(omega * t) + gpp * np.cos(omega * t))
+    gamma_rec = sigma / g_mod
+    rec_anal_mat = np.column_stack([t, gamma, gamma - gamma_rec, gamma_rec, sigma])
+    mod_anal_mat = np.tile([gp, gpp], (t.size, 1))
+
+    res = RecoveryRheology(method="oscillatory", omega=omega)._ocr_mcr_shift_deriv(
+        rec_anal_mat, mod_anal_mat, omega
+    )
+    gp_tot, _, gp_rec, gpp_tot, gpp_unrec, gpp_rec = res["trad_mod"]
+
+    assert np.isclose(gp_tot, gp, rtol=1e-2)
+    assert np.isclose(gpp_tot, gpp, rtol=1e-2)
+    assert np.isclose(gpp_rec + gpp_unrec, gpp_tot, rtol=1e-6)
+    # Maxwell: all storage is recoverable and the fluid dissipation is sigma**2/eta
+    assert np.isclose(gp_rec, gp, rtol=1e-2)
+    assert np.isclose(
+        gpp_unrec, g_mod**2 * omega * eta / (g_mod**2 + (omega * eta) ** 2), rtol=1e-2
+    )
+    assert np.isclose(res["raw_mod"][3], gpp, rtol=1e-2)
+
+
+def test_oscillatory_moduli_match_waveform_projection():
+    rec = RecoveryRheology(method="oscillatory", omega=0.316)(
+        _load("mcr702e_rheocompass_recovery_oscillatory.csv")
+    ).result
+    loop = np.asarray(rec.decomp_waveform)[:-1]
+    g_star = np.fft.fft(loop[:, 7])[1] / np.fft.fft(loop[:, 1])[1]
+
+    assert np.isclose(rec.trad_mod[0], g_star.real, rtol=1e-2)
+    assert np.isclose(rec.trad_mod[3], g_star.imag, rtol=1e-2)
+    assert np.isclose(rec.mod_fft[1], g_star.imag, rtol=2e-2)
