@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -428,7 +429,9 @@ def test_dhr_reader_gives_one_wave_definition_per_step(datadir, filename):
     assert keys == steps
 
 
-def _synthetic_dhr_chirp(phase_delay=0.0, fs=500.0, w0=1.0, w1=50.0, duration=14.0):
+def _synthetic_dhr_chirp(
+    phase_delay=0.0, fs=500.0, w0=1.0, w1=50.0, duration=14.0, inertia=2.29e-5
+):
     """Chirp strain and the stress a DHR reports for a Kelvin-Voigt sample.
 
     The stress includes the inertia and friction torques (converted with
@@ -436,7 +439,7 @@ def _synthetic_dhr_chirp(phase_delay=0.0, fs=500.0, w0=1.0, w1=50.0, duration=14
     G*_obs = G* e^{jωε} (Angerman et al. 2026).
     """
     G, eta = 1.0e5, 1.0e3
-    k = dict(K_stress=9.94718e6, K_strain=2.66667, I=2.29e-5, c=0.0, mu=2.77e-7)
+    k = dict(K_stress=9.94718e6, K_strain=2.66667, I=inertia, c=0.0, mu=2.77e-7)
     alpha = np.log(w1 / w0) / duration
     t_chirp = np.arange(0, duration, 1 / fs)
     edge = 0.1 * duration / 2
@@ -496,3 +499,47 @@ def test_phase_delay_ms_applies_to_corrected_stress_controlled_steps_only(datadi
         np.testing.assert_array_equal(
             _columns(ignored.datasets[0])["loss modulus"], reference["loss modulus"]
         )
+
+
+def test_raw_moduli_columns_reproduce_the_corrected_moduli(datadir):
+    """The raw columns hold the uncorrected modulus the correction was applied to."""
+    mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
+    for m in OWChirpAnalysis(phase_delay_ms=0.5)(mset).measurements[:2]:
+        cols = _columns(m.datasets[0])
+        k = m.details["correction_constants"]
+        raw = cols["raw storage modulus"] + 1j * cols["raw loss modulus"]
+        gp, gpp = OWChirpAnalysis.correct_instrument_effects(
+            cols["angular frequency"], raw, **k, phase_delay=0.5e-3
+        )
+        np.testing.assert_allclose(gp, cols["storage modulus"])
+        np.testing.assert_allclose(gpp, cols["loss modulus"])
+        np.testing.assert_allclose(cols["raw phase angle"], np.degrees(np.angle(raw)) % 360)
+        assert m.details["inertia_coefficient"] == pytest.approx(
+            k["I"] * k["K_stress"] / k["K_strain"]
+        )
+
+    mset = TriosRheoReader().data_from_filepath(datadir / HR30_FILE, create_composite_datasets=True)
+    plain = OWChirpAnalysis(instrument_correction=False)(mset).measurements[0]
+    cols = _columns(plain.datasets[0])
+    np.testing.assert_array_equal(cols["raw storage modulus"], cols["storage modulus"])
+    assert plain.details["inertia_coefficient"] == 0.0
+
+
+@pytest.mark.parametrize(("inertia", "warned"), [(2.29e-5, False), (1e-3, True)])
+def test_inertia_dominated_raw_phase_is_reported(caplog, inertia, warned):
+    """A stress-controlled raw phase above 175° is logged (Hudson-Kershaw et al. 2024)."""
+    time, strain, stress, fs, (w0, w1), _, _ = _synthetic_dhr_chirp(inertia=inertia)
+
+    class Target:
+        def __init__(self):
+            self.details = {}
+            self.conditions = {"method": "Arbitrary Wave - 1"}
+
+        def add_detail(self, key, value):
+            self.details[key] = value
+
+    no_columns = SimpleNamespace(data_array_names=[], data_arrays=[])
+    analysis = OWChirpAnalysis(control_mode="stress", instrument_correction=False)
+    with caplog.at_level("WARNING", logger="hermes_rheo.transforms.owchirp_analysis"):
+        analysis._compute_moduli(Target(), no_columns, time, strain, stress, fs, w0, w1)
+    assert ("raw phase angle exceeds 175" in caplog.text) is warned
