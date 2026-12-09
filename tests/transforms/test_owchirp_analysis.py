@@ -543,3 +543,88 @@ def test_inertia_dominated_raw_phase_is_reported(caplog, inertia, warned):
     with caplog.at_level("WARNING", logger="hermes_rheo.transforms.owchirp_analysis"):
         analysis._compute_moduli(Target(), no_columns, time, strain, stress, fs, w0, w1)
     assert ("raw phase angle exceeds 175" in caplog.text) is warned
+
+
+_K = {"K_stress": 9.94718e6, "K_strain": 2.66667, "I": 2.296e-5, "c": 0.0, "mu": 2.77e-7}
+_W = np.logspace(0, np.log10(60), 50)
+_IN = _K["I"] * _K["K_stress"] / _K["K_strain"]  # Pa s²
+
+
+def _maxwell_plus_plateau(w):
+    return 2e5 * (1j * w * 0.1) / (1 + 1j * w * 0.1) + 1e4
+
+
+def _matlab_phase_correct(w, Gp, Gpp, In, eps_ms):
+    """Line-by-line NumPy port of ``PhaseCorrect`` from Angerman et al. (2026)."""
+    Gsm = (Gp - In * w * w) + 1j * Gpp
+    Gs = Gsm * np.exp(-1j * w * (eps_ms / 1000))
+    return Gs.real + In * w * w, Gs.imag
+
+
+def _delayed_inertia_corrected(w, g_true, In, eps_ms):
+    """Inertia-corrected moduli reported by an instrument with a delay (inverse of PhaseCorrect)."""
+    g_measured = (g_true - In * w**2) * np.exp(1j * w * eps_ms / 1000)
+    return g_measured.real + In * w**2, g_measured.imag
+
+
+@pytest.mark.parametrize("eps_ms", [-1.0, 0.0, 0.7])
+def test_phase_correct_matches_angerman_reference(eps_ms):
+    g_true = _maxwell_plus_plateau(_W)
+    gp, gpp = _delayed_inertia_corrected(_W, g_true, _IN, eps_ms)
+    actual = OWChirpAnalysis.phase_correct(_W, gp, gpp, _IN, eps_ms * 1e-3)
+    np.testing.assert_allclose(actual, _matlab_phase_correct(_W, gp, gpp, _IN, eps_ms), rtol=1e-12)
+    np.testing.assert_allclose(actual[0], g_true.real, rtol=1e-9)
+    np.testing.assert_allclose(actual[1], g_true.imag, rtol=1e-9)
+
+    # Correcting the raw (inertia-containing) modulus in one step is the same.
+    raw = (gp - _IN * _W**2) + 1j * gpp
+    one_step = OWChirpAnalysis.correct_instrument_effects(
+        _W, raw, _K["K_stress"], _K["K_strain"], _K["I"], 0.0, 0.0, eps_ms * 1e-3
+    )
+    np.testing.assert_allclose(one_step, actual, rtol=1e-9)
+
+
+def _processed_measurement(omega, raw_modulus, constants, control_mode="stress"):
+    dataset = SimpleNamespace(
+        data_array_names=["angular frequency", "raw storage modulus", "raw loss modulus"],
+        data_arrays=[omega, raw_modulus.real, raw_modulus.imag],
+    )
+    details = {"correction_constants": constants, "control_mode": control_mode}
+    return SimpleNamespace(datasets=[dataset], details=details)
+
+
+def test_calibrate_phase_delay_recovers_delay():
+    """Calibrating against the true moduli returns the delay used to build the raw data."""
+    ratio = _K["K_stress"] / _K["K_strain"]
+    omega = np.logspace(0, np.log10(60), 80)
+    eps = -0.8e-3
+    raw = (_maxwell_plus_plateau(omega) - _IN * omega**2 + 1j * _K["mu"] * ratio * omega) * np.exp(
+        1j * omega * eps
+    )
+    measurement = _processed_measurement(omega, raw, _K)
+
+    reference = np.logspace(-0.5, 2, 30)
+    g_ref = _maxwell_plus_plateau(reference)
+    eps_ms = OWChirpAnalysis.calibrate_phase_delay(measurement, reference, g_ref.real, g_ref.imag)
+    assert eps_ms == pytest.approx(eps * 1e3, abs=0.02)
+
+
+@pytest.mark.parametrize(
+    ("measurement", "message"),
+    [
+        (_processed_measurement(_W, _W + 0j, None, control_mode="strain"), "stress-controlled"),
+        (
+            SimpleNamespace(
+                datasets=[
+                    SimpleNamespace(data_array_names=["angular frequency"], data_arrays=[_W])
+                ],
+                details={},
+            ),
+            "raw storage modulus",
+        ),
+        (_processed_measurement(_W, _W + 0j, None), "overlap"),
+    ],
+)
+def test_calibrate_phase_delay_rejects_unusable_input(measurement, message):
+    with pytest.raises(ValueError, match=message):
+        OWChirpAnalysis.calibrate_phase_delay(measurement, [100.0, 200.0], [1.0, 1.0], [1.0, 1.0])

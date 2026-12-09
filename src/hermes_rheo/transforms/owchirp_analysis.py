@@ -67,6 +67,7 @@ import numpy as np
 import piblin.data.datasets.abc.split_datasets.one_dimensional_composite_dataset as one_d_composite_dataset
 from piblin.transform.abc.measurement_transform import MeasurementTransform
 from scipy.fftpack import fft, fftshift
+from scipy.optimize import least_squares
 
 _logger = logging.getLogger(__name__)
 
@@ -197,7 +198,8 @@ class OWChirpAnalysis(MeasurementTransform):
         strain of stress-controlled (HR/DHR) steps, removed before the inertia
         correction [Angerman2026]_. It depends on the instrument and the chirp
         protocol; calibrate it once against a discrete frequency sweep. Applied
-        only to stress-controlled steps with ``instrument_correction=True``.
+        only to stress-controlled steps with ``instrument_correction=True``;
+        see :meth:`calibrate_phase_delay`.
 
     Notes
     -----
@@ -982,6 +984,152 @@ class OWChirpAnalysis(MeasurementTransform):
         )
         loss = (K_stress / K_strain) * viscous / denominator
         return storage, loss
+
+    @staticmethod
+    def phase_correct(
+        omega: np.ndarray,
+        storage_modulus: np.ndarray,
+        loss_modulus: np.ndarray,
+        inertia_coefficient: float,
+        phase_delay: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""Remove a phase delay from moduli that are already inertia corrected.
+
+        Follows the ``PhaseCorrect`` sequence of [Angerman2026]_: the inertia
+        term is added back, the modulus is rotated, and the inertia term is
+        removed again,
+
+        .. math::
+
+           G^{*}_{sm} = (G' - I_{val}\omega^{2}) + jG'', \quad
+           G^{*}_{s} = G^{*}_{sm}\,e^{-j\omega\varepsilon}, \quad
+           G'_{c} = \operatorname{Re}G^{*}_{s} + I_{val}\omega^{2}, \quad
+           G''_{c} = \operatorname{Im}G^{*}_{s}
+
+        Use it for moduli that the instrument software has already inertia
+        corrected (e.g. TRIOS-exported chirp results). Raw moduli are
+        corrected in one step by :meth:`correct_instrument_effects` with
+        ``phase_delay``, which gives the same result.
+
+        Parameters
+        ----------
+        omega : np.ndarray
+            Angular frequency (rad/s).
+        storage_modulus, loss_modulus : np.ndarray
+            Inertia-corrected :math:`G'` and :math:`G''` (Pa).
+        inertia_coefficient : float
+            :math:`I_{val} = I K_{stress}/K_{strain}` (Pa s²), as stored in
+            ``details["inertia_coefficient"]``.
+        phase_delay : float
+            Stress-to-strain time delay :math:`\varepsilon` (s).
+
+        Returns
+        -------
+        storage_modulus, loss_modulus : np.ndarray
+            Phase-corrected :math:`G'` and :math:`G''` (Pa).
+        """
+        omega = np.asarray(omega, dtype=float)
+        inertia_term = inertia_coefficient * omega**2
+        sample_modulus = (np.asarray(storage_modulus) - inertia_term) + 1j * np.asarray(
+            loss_modulus
+        )
+        shifted = sample_modulus * np.exp(-1j * omega * phase_delay)
+        return shifted.real + inertia_term, shifted.imag
+
+    @staticmethod
+    def calibrate_phase_delay(
+        measurement: Any,
+        reference_frequency: np.ndarray,
+        reference_storage_modulus: np.ndarray,
+        reference_loss_modulus: np.ndarray,
+        max_frequency: float | None = None,
+        initial_guess_ms: float = 0.0,
+    ) -> float:
+        r"""Calibrate the stress-to-strain phase delay against a discrete frequency sweep.
+
+        Finds the delay :math:`\varepsilon` that, applied by
+        :meth:`correct_instrument_effects` together with the inertia, friction
+        and compliance corrections, makes the chirp moduli match a reference
+        discrete frequency sweep (DFS) on the same sample, by minimising
+        [Angerman2026]_
+
+        .. math:: \sum_i \left(\frac{G'_{c} - G'_{DFS}}{G'_{DFS}}\right)^{2}
+                  + \left(\frac{G''_{c} - G''_{DFS}}{G''_{DFS}}\right)^{2}
+
+        The DFS is interpolated linearly in :math:`\log\omega` onto the chirp
+        frequencies; chirp points outside the DFS range (or above
+        ``max_frequency``) are excluded rather than extrapolated. Calibrate
+        once per instrument and chirp protocol, then pass the result to
+        ``OWChirpAnalysis(phase_delay_ms=...)``.
+
+        Parameters
+        ----------
+        measurement : Measurement
+            A stress-controlled chirp measurement already processed by
+            :class:`OWChirpAnalysis` (it needs the ``raw storage modulus`` and
+            ``raw loss modulus`` columns and ``details["correction_constants"]``).
+        reference_frequency, reference_storage_modulus, reference_loss_modulus : np.ndarray
+            DFS angular frequency (rad/s), :math:`G'` and :math:`G''` (Pa).
+        max_frequency : float, optional
+            Ignore chirp points above this angular frequency (rad/s).
+        initial_guess_ms : float, default 0.0
+            Starting value of :math:`\varepsilon` (ms).
+
+        Returns
+        -------
+        float
+            The calibrated phase delay :math:`\varepsilon` (ms).
+
+        Raises
+        ------
+        ValueError
+            If the measurement was analysed as strain controlled, has no raw
+            moduli, or fewer than two chirp frequencies overlap the reference.
+        """
+        if measurement.details.get("control_mode") == "strain":
+            raise ValueError(
+                "calibrate_phase_delay applies to stress-controlled measurements; "
+                "OWChirpAnalysis ignores phase_delay_ms under strain control."
+            )
+        dataset = measurement.datasets[0]
+        columns = dict(zip(dataset.data_array_names, dataset.data_arrays))
+        if "raw storage modulus" not in columns:
+            raise ValueError(
+                "calibrate_phase_delay needs a measurement processed by OWChirpAnalysis "
+                "(missing 'raw storage modulus')."
+            )
+        omega = np.asarray(columns["angular frequency"], dtype=float)
+        raw_modulus = np.asarray(columns["raw storage modulus"]) + 1j * np.asarray(
+            columns["raw loss modulus"]
+        )
+        constants = measurement.details.get("correction_constants") or {
+            "K_stress": 1.0,
+            "K_strain": 1.0,
+            "I": 0.0,
+            "c": 0.0,
+            "mu": 0.0,
+        }
+
+        ref_omega = np.asarray(reference_frequency, dtype=float)
+        order = np.argsort(ref_omega)
+        log_ref = np.log(ref_omega[order])
+        keep = (omega >= ref_omega.min()) & (omega <= ref_omega.max())
+        if max_frequency is not None:
+            keep &= omega <= max_frequency
+        if keep.sum() < 2:
+            raise ValueError("Fewer than two chirp frequencies overlap the reference sweep.")
+        omega, raw_modulus = omega[keep], raw_modulus[keep]
+        ref_gp = np.interp(np.log(omega), log_ref, np.asarray(reference_storage_modulus)[order])
+        ref_gpp = np.interp(np.log(omega), log_ref, np.asarray(reference_loss_modulus)[order])
+
+        def residuals(eps_ms: np.ndarray) -> np.ndarray:
+            gp, gpp = OWChirpAnalysis.correct_instrument_effects(
+                omega, raw_modulus, **constants, phase_delay=eps_ms[0] * 1e-3
+            )
+            return np.concatenate([(gp - ref_gp) / ref_gp, (gpp - ref_gpp) / ref_gpp])
+
+        result = least_squares(residuals, x0=[initial_guess_ms], xtol=1e-12, ftol=1e-12)
+        return float(result.x[0])
 
     # ------------------------------------------------------------------
     # Frequency Chirp parameter extraction (structured + legacy fallback)
