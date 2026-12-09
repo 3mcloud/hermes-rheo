@@ -15,7 +15,7 @@ these building blocks**, not to re-implement them.
   returns `piblin` collections and every transform consumes/returns them.
 - Python 3.10–3.13.
 - Docs: <https://3mcloud.github.io/hermes-rheo/> ·
-  Tutorials: <https://3mcloud.github.io/hermes-rheo/tutorials/>
+  Tutorials: <https://3mcloud.github.io/hermes-rheo/tutorial_notebooks/>
   (source notebooks in `tutorial_notebooks/` of
   <https://github.com/3mcloud/hermes-rheo>).
 

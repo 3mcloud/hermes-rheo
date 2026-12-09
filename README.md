@@ -72,7 +72,7 @@ uv run pytest
 ## Documentation and tutorials
 
 - [API reference](https://3mcloud.github.io/hermes-rheo/)
-- [Tutorial book](https://3mcloud.github.io/hermes-rheo/tutorials/)
+- [Tutorial book](https://3mcloud.github.io/hermes-rheo/tutorial_notebooks/)
 
 The notebooks are also in [`tutorial_notebooks/`](tutorial_notebooks/):
 
