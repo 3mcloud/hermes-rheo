@@ -1,5 +1,5 @@
 Filename	Anonymous
-Instrument name	4010-1041
+Instrument name	4010-xxxx
 Operator	
 rundate	1/1/2000
 Sample name	
@@ -12,8 +12,8 @@ proceduresegments	End of Test#Standard Oscillatory Temperature Ramp#Stress Relax
 [File Parameters]
 Name	Anonymous
 Instrument type	AresG2
-Instrument serial number	4010-1041
-Instrument name	4010-1041
+Instrument serial number	4010-XXXX
+Instrument name	4010-XXXX
 Instrument location	Anonymous
 Company name	Anonymous
 Trios version	5.11.0.31

@@ -1,5 +1,5 @@
 Filename	Sample 04
-Instrument name	5333-0201
+Instrument name	5333-XXXX
 Operator	
 rundate	1/1/2000
 Sample name	Sample 04
@@ -15,8 +15,8 @@ proceduresegments	Temperature ramp#Temperature ramp#Temperature ramp#End of test
 [File Parameters]
 Name	Anonymous
 Instrument type	Discovery HR-3
-Instrument serial number	5333-5333
-Instrument name	5333-0201
+Instrument serial number	5333-XXXX
+Instrument name	5333-XXXX
 Instrument location	Anonymous
 Company name	
 Trios version	5.6.0.87
