@@ -191,12 +191,24 @@ log G'), or both (``tg_method``), following [#ref-RH100]_.
 
 Recovery Rheology
 -----------------
-Oscillatory recovery (OCR) and step-function recovery analyses following
-Lee, Weigandt, Kelley and Rogers (2019) [#ref-Lee2019]_. The OCR
-decomposition follows Donley *et al.* (2020) [#ref-Donley2020]_; the
-step-function analysis applies to any strain- or stress-controlled stepwise
-deformation (step strain, creep, start-up shear) followed by zero-stress
-recovery, following Singh *et al.* (2021) [#ref-Singh2021]_.
+Decomposition of the total shear strain into recoverable and unrecoverable
+parts, :math:`\gamma(t) = \gamma_{rec}(t) + \gamma_{unrec}(t)`, following
+Lee, Weigandt, Kelley and Rogers (2019) [#ref-Lee2019]_. Oscillatory recovery
+(OCR) pairs forward and reverse runs, averages their sign-corrected responses
+and returns the decomposed moduli :math:`G'_{solid}`, :math:`G''_{solid}`
+and :math:`G''_{fluid}`, following Donley *et al.* (2020) [#ref-Donley2020]_
+and Burgeson and Rogers (2024) [#ref-Burgeson2024]_.
+Like the dynamic moduli :math:`G'` and :math:`G''`, which represent the total
+energy stored and dissipated per cycle, the decomposed moduli have their own
+time-averaged energetic definitions: they split the energy exchange into
+storage and dissipation due to solid-like (:math:`G'_{solid}`,
+:math:`G''_{solid}`) and fluid-like (:math:`G''_{fluid}`) contributions. Step-function recovery applies to any strain- or
+stress-controlled stepwise deformation (step strain, creep, start-up shear)
+followed by zero-stress recovery and gives the recoverable and unrecoverable
+strains and rates from which the recoverable modulus
+:math:`G_{rec} = \sigma/\gamma_{rec}` and the flow viscosity
+:math:`\eta_{flow} = \sigma/\dot\gamma_{unrec}` follow, as in Singh *et al.*
+(2021) [#ref-Singh2021]_ and Shi and Rogers (2023) [#ref-Shi2023]_.
 
 .. automodule:: hermes_rheo.transforms.recovery_rheology
    :members: RecoveryRheology, RecoveryRheologyMeasurementSet, RecoveryRheologyResult
@@ -341,11 +353,23 @@ References
    Natl. Acad. Sci. U.S.A. **117**\ (36), 21945--21952 (2020).
    DOI: `10.1073/pnas.2003869117 <https://doi.org/10.1073/pnas.2003869117>`_.
 
+.. [#ref-Burgeson2024] Burgeson, E. M. and Rogers, S. A., *The mathematics
+   of oscillatory recovery rheology with applications to experiments, the
+   Cox-Merz rules, and the nonlinear modeling of common amplitude sweep
+   behaviors*, Rheol. Acta **63**, 423--442 (2024).
+   DOI: `10.1007/s00397-024-01448-w <https://doi.org/10.1007/s00397-024-01448-w>`_.
+
 .. [#ref-Singh2021] Singh, P. K., Lee, J. C.-W., Patankar, K. A. and Rogers,
    S. A., *Revisiting the basis of transient rheological material functions:
    Insights from recoverable strain measurements*, Journal of Rheology
    **65**\ (2), 129--144 (2021).
    DOI: `10.1122/8.0000154 <https://doi.org/10.1122/8.0000154>`_.
+
+.. [#ref-Shi2023] Shi, J. and Rogers, S. A., *The benefits of a formalism
+   built on recovery: Theory, experiments, and modeling*, Journal of
+   Non-Newtonian Fluid Mechanics **321**, 105113 (2023).
+   DOI: `10.1016/j.jnnfm.2023.105113
+   <https://doi.org/10.1016/j.jnnfm.2023.105113>`_.
 
 .. [#ref-MoursWinter1994] Mours, M. and Winter, H. H., *Time-resolved
    rheometry*, Rheologica Acta **33**(5), 385--397 (1994).

@@ -3,8 +3,8 @@ TA Instruments LIMS export format version	1
 [Header]
 Document ID	00000000-0000-0000-0000-000000000000
 File path	Anonymous
-Instrument serial number	5343-1606
-Instrument name	5343-1606
+Instrument serial number	5343-XXXX
+Instrument name	5343-XXXX
 Logged-in user at run start	Anonymous
 Run date	1/1/2000 12:55:22 PM
 [Sample]
