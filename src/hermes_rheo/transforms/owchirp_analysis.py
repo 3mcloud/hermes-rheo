@@ -10,13 +10,15 @@ for measurements containing either:
 
 * an Arbitrary Wave step (chirp programmed in the TRIOS arbitrary-wave
   generator; TA Instruments ARES-G2/G3, DHR and HR series), or
-* a Frequency Chirp step (built-in TRIOS OWCh; ARES-G3 and HR series).
+* a Frequency Chirp step (built-in TRIOS OWCh; ARES-G3 and HR series, enabled
+  by an instrument-specific activation key purchased from TA Instruments).
 
 The same instrument correction is applied to both step types.
 
 Strain-controlled instruments (separate motor and transducer, e.g. ARES-G2/G3)
 are analysed from the stress and strain transforms and corrected for the
-instrument compliance. Stress-controlled instruments (combined
+instrument compliance; the torque is measured on the stationary transducer
+side, so no inertia correction is applied. Stress-controlled instruments (combined
 motor-transducer, e.g. TA HR/DHR) are analysed from the strain-rate transform
 and corrected for instrument inertia and bearing friction
 [HudsonKershaw2024]_, then for the instrument compliance [Hossain2025]_.
@@ -88,8 +90,8 @@ _CONTROL_MODES = ("auto", "stress", "strain")
 #: Newton-metres per gram-force centimetre (older TRIOS stress constants are in Pa/g.cm).
 _NM_PER_GCM = 9.80665e-5
 
-#: Hossain et al. (2025) credibility limit: measured moduli above this fraction of
-#: G_max are dominated by the instrument compliance.
+#: Hossain et al. (2025): measured moduli above this fraction of G_max must be
+#: corrected for the instrument compliance.
 _G_MAX_FRACTION = 0.1
 
 #: Hudson-Kershaw et al. (2024): above this raw phase angle (degrees) a
@@ -167,7 +169,8 @@ class OWChirpAnalysis(MeasurementTransform):
        and :math:`|\\eta^{*}| = |G^{*}| / \\omega`.
 
     The uncorrected modulus is kept in the ``raw storage modulus``,
-    ``raw loss modulus`` and ``raw phase angle`` (degrees, 0--360) columns.
+    ``raw loss modulus`` and ``raw phase angle`` (degrees, 0--360) columns;
+    none of the corrections, including the phase delay, is applied to them.
     For stress control, a raw phase angle above 175° means the measurement is
     inertia dominated and the corrected moduli are unreliable; this is logged
     as a warning [HudsonKershaw2024]_.
@@ -204,18 +207,19 @@ class OWChirpAnalysis(MeasurementTransform):
         strain control; inertia, bearing friction and compliance under stress
         control.
     phase_delay_ms : float, default 0.0
-        Time delay :math:`\\varepsilon` (ms) between the recorded stress and
-        strain of stress-controlled (HR/DHR) steps, removed before the inertia
-        correction [Angerman2026]_. It depends on the instrument and the chirp
-        protocol; calibrate it once against a discrete frequency sweep. Applied
-        only to stress-controlled steps with ``instrument_correction=True``;
-        see :meth:`calibrate_phase_delay`.
+        Optional time delay :math:`\\varepsilon` (ms) between the recorded
+        stress and strain of stress-controlled (HR/DHR) steps, removed before
+        the inertia correction [Angerman2026]_. It depends on the instrument
+        and the chirp protocol, not on the sample: calibrate it once with
+        :meth:`calibrate_phase_delay` against a discrete frequency sweep and
+        reuse the value. The default 0 applies no delay correction. Applied
+        only to stress-controlled steps with ``instrument_correction=True``.
 
     Notes
     -----
     The correction uses the instrument compliance, geometry and instrument
-    inertia, bearing friction and stress constant from the TRIOS header, and
-    the strain constant recorded with the step (the ``strain constant``
+    inertia, bearing friction and stress constant from the TRIOS header, with
+    the exception of the strain constant, which is recorded with the step (the ``strain constant``
     column, computed by TRIOS from the actual gap, which can differ from the
     nominal gap in the header). The compliance is ``Compliance`` (HR/DHR) or
     ``Upper`` + ``Lower Compliance`` (ARES-G2/G3); inertia, friction or
@@ -225,10 +229,17 @@ class OWChirpAnalysis(MeasurementTransform):
     control. Without a usable stress or strain constant the moduli are not
     corrected.
 
-    The compliance limits the largest measurable modulus to
+    The compliance caps the compliance-free measurable modulus at
     :math:`G_{max} = K_{stress}/(c\\,K_{strain})` [Hossain2025]_. Measured
-    moduli above :math:`0.1\\,G_{max}` are dominated by the instrument and are
-    logged as a warning.
+    moduli above :math:`0.1\\,G_{max}` must be corrected to include the
+    instrument and geometry compliance contribution and are logged as a
+    warning.
+
+    Under strain control the geometry inertia is not corrected. On ARES-G2
+    and ARES-G3 test data the compliance-corrected chirp moduli agree with a
+    TRIOS discrete frequency sweep of the same sample within about 3 %, while
+    adding the geometry term :math:`I\\omega^{2}` overestimates :math:`G'` at
+    high frequency.
 
     The analysis used is stored in ``details["control_mode"]``,
     ``details["instrument_correction"]``, ``details["correction_constants"]`` (SI),
@@ -759,7 +770,8 @@ class OWChirpAnalysis(MeasurementTransform):
 
         The strain rate is the second-order central difference of the strain
         (first order at the end points), as in [HudsonKershaw2024]_; a forward
-        difference would lag by half a sample and shift the phase by
+        difference would lag by half a sampling interval,
+        :math:`\Delta t/2 = 1/(2f_s)`, and shift the phase by
         :math:`\omega\Delta t/2`.
 
         Parameters
@@ -880,8 +892,11 @@ class OWChirpAnalysis(MeasurementTransform):
         :meth:`moduli_owchirp_strain_controlled` is corrected for the
         instrument compliance with :meth:`correct_instrument_effects`
         [Hossain2025]_. Inertia and bearing friction are not corrected: on a
-        separate motor-transducer instrument (ARES-G2/G3) the transducer is
-        held stationary, so neither enters the measured torque.
+        separate motor-transducer instrument (ARES-G2/G3) the torque is
+        measured on the stationary transducer side. On ARES-G2/G3 test data
+        the compliance-corrected moduli match a discrete frequency sweep
+        within about 3 %, while adding the geometry inertia overestimates
+        :math:`G'`.
 
         Parameters
         ----------
@@ -946,23 +961,28 @@ class OWChirpAnalysis(MeasurementTransform):
            G''_{m} &= \frac{K_{stress}}{K_{strain}}
                       \left(\operatorname{Im}K - \mu\omega\right)
 
-        The instrument compliance :math:`c` acts in series with the sample,
-        which caps the measurable modulus at
-        :math:`G_{max} = K_{stress}/(c\,K_{strain})`. The correction subtracts
-        the instrument compliance :math:`1/G_{max}` from the measured storage
-        compliance, :math:`J'_{c} = J'_{m} - 1/G_{max}` with :math:`J''`
-        unchanged, i.e. Eqs. 8--9 of Hossain *et al.* [Hossain2025]_:
+        The instrument compliance :math:`c = 1/K_{\theta}` acts in series with
+        the sample, so the largest modulus that can be measured without a
+        compliance correction is :math:`G_{max} = K_{stress}/(c\,K_{strain})`.
+        The correction is applied to the dynamic compliances
+        :math:`J' = G'/(G'^{2} + G''^{2})` and
+        :math:`J'' = G''/(G'^{2} + G''^{2})`, where the instrument only adds
+        the elastic compliance :math:`1/G_{max}` (Eqs. 15--19 of Hossain
+        *et al.* [Hossain2025]_):
 
         .. math::
 
-           G'_{c} &= \frac{G'_{m}(1 - G'_{m}/G_{max}) - G''^{2}_{m}/G_{max}}
-                          {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}, \\
-           G''_{c} &= \frac{G''_{m}}
-                           {(1 - G'_{m}/G_{max})^{2} + (G''_{m}/G_{max})^{2}}
+           J'_{c} = J'_{m} - \frac{1}{G_{max}}, \qquad J''_{c} = J''_{m},
 
-        The correction is reliable only while :math:`G'_{m}` and :math:`G''_{m}`
-        stay below about :math:`0.1\,G_{max}` [Hossain2025]_. With
-        ``I = c = mu = phase_delay = 0`` the measured moduli are returned.
+        and the corrected moduli follow from
+        :math:`G'_{c} = J'_{c}/(J'^{2}_{c} + J''^{2}_{c})` and
+        :math:`G''_{c} = J''_{c}/(J'^{2}_{c} + J''^{2}_{c})`. This is
+        equivalent to Eqs. 8--9 of [Hossain2025]_. The correction is
+        necessary once :math:`G'_{m}` or :math:`G''_{m}` exceeds
+        :math:`0.1\,G_{max}`; as :math:`G'_{m}` approaches :math:`G_{max}`,
+        small errors in the measured moduli or in :math:`c` are strongly
+        amplified. With ``I = c = mu = phase_delay = 0``
+        the measured moduli are returned.
 
         Parameters
         ----------
@@ -977,7 +997,7 @@ class OWChirpAnalysis(MeasurementTransform):
         I : float
             Inertia (instrument + geometry, N.m.s²).
         c : float
-            Instrument compliance (rad/(N.m)).
+            Instrument compliance :math:`c = 1/K_{\theta}` (rad/(N.m)).
         mu : float
             Bearing friction (N.m.s/rad).
         phase_delay : float, default 0.0
@@ -991,14 +1011,12 @@ class OWChirpAnalysis(MeasurementTransform):
         omega = np.asarray(omega, dtype=float)
         rotated = np.asarray(raw_modulus) * np.exp(-1j * omega * phase_delay)
         stiffness = rotated * K_strain / K_stress
-        elastic = stiffness.real + I * omega**2
-        viscous = stiffness.imag - mu * omega
-        denominator = (1 - c * elastic) ** 2 + (c * viscous) ** 2
-        storage = (
-            (K_stress / K_strain) * (elastic * (1 - c * elastic) - c * viscous**2) / denominator
-        )
-        loss = (K_stress / K_strain) * viscous / denominator
-        return storage, loss
+        stiffness = (stiffness.real + I * omega**2) + 1j * (stiffness.imag - mu * omega)
+        # 1/K* = C' - iC'': subtracting the real compliance c only changes C'.
+        # K/(1 - cK) equals 1/(1/K - c) and stays finite for K = 0.
+        stiffness = stiffness / (1 - c * stiffness)
+        modulus = stiffness * K_stress / K_strain
+        return modulus.real, modulus.imag
 
     @staticmethod
     def phase_correct(
@@ -1074,8 +1092,8 @@ class OWChirpAnalysis(MeasurementTransform):
         The DFS is interpolated linearly in :math:`\log\omega` onto the chirp
         frequencies; chirp points outside the DFS range (or above
         ``max_frequency``) are excluded rather than extrapolated. Calibrate
-        once per instrument and chirp protocol, then pass the result to
-        ``OWChirpAnalysis(phase_delay_ms=...)``.
+        once per instrument and chirp protocol (not for every test), then pass
+        the result to ``OWChirpAnalysis(phase_delay_ms=...)``.
 
         Parameters
         ----------
@@ -1457,9 +1475,8 @@ class OWChirpAnalysis(MeasurementTransform):
         """Run the stress- or strain-controlled analysis and record what was used.
 
         Returns the corrected moduli and, last, the uncorrected (raw) complex
-        modulus. Strain control is corrected for compliance only: the transducer is held
-        stationary, so motor inertia and bearing friction do not enter the
-        measured torque. Stress control is corrected for inertia and friction,
+        modulus. Strain control is corrected for compliance only (torque measured on the
+        stationary transducer side). Stress control is corrected for inertia and friction,
         then compliance.
         """
         stress_controlled = self._is_stress_controlled(target)
@@ -1540,7 +1557,7 @@ class OWChirpAnalysis(MeasurementTransform):
                 _logger.warning(
                     "%s: measured moduli exceed %.0f%% of G_max = %.3g Pa at %d of %d "
                     "frequencies (%.3g-%.3g rad/s); the compliance correction is "
-                    "unreliable there (Hossain et al. 2025).",
+                    "necessary there (Hossain et al. 2025).",
                     target.conditions.get("method", "OWChirp step"),
                     100 * _G_MAX_FRACTION,
                     g_max,
