@@ -33,60 +33,84 @@ Perego (2025) [#ref-Perego2025]_.
 
    * **ARES-G2** and **DHR series** — *Arbitrary Wave* only.
    * **ARES-G3** — *Arbitrary Wave* and the native TRIOS *Frequency
-     Chirp* method, which exports the transient signals together with
-     the frequency-domain moduli calculated by TRIOS.
-   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*; the
-     latter is enabled by requesting an activation key from
-     `TA Instruments <https://www.tainstruments.com/>`_.
+     Chirp* method, which can export the transient signals together
+     with the frequency-domain moduli calculated by TRIOS.
+   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*.
+
+   On both the ARES-G3 and the HR series, the *Frequency Chirp* method is
+   enabled by purchasing an instrument-specific activation key from
+   `TA Instruments <https://www.tainstruments.com/>`_.
 
    ``OWChirpAnalysis`` handles both step types and applies the same
    instrument correction to both.
 
    **Instrument correction.** With ``instrument_correction=True`` (default)
    the moduli are corrected with the constants exported in the TRIOS
-   header (stored in ``details["correction_constants"]``):
+   header (stored in ``details["correction_constants"]``), with the
+   exception of the strain constant, which uses the measured gap (the
+   ``strain constant`` column recorded with the step):
 
    * **Stress control** (HR/DHR): instrument inertia and bearing
      friction are removed first, :math:`G^{*} \leftarrow G^{*}_{m} +
      (I\omega^{2} - i\mu\omega)K_{\mathrm{stress}}/K_{\mathrm{strain}}`
      (Hudson-Kershaw et al., 2024), then the compliance correction below.
-   * **Strain control** (ARES-G2/G3): compliance only; the transducer
-     is held stationary, so inertia and friction do not enter. The
+   * **Strain control** (ARES-G2/G3): compliance only. The torque is
+     measured on the stationary transducer side, so the geometry inertia
+     is not corrected. On ARES-G2 and ARES-G3 test data the
+     compliance-corrected chirp moduli agree with a TRIOS discrete
+     frequency sweep of the same sample within about 3 %, while adding
+     :math:`I\omega^{2}` overestimates :math:`G'` at high frequency. The
      ARES ``Friction Enabled`` value is kept as metadata only.
 
-   The compliance correction follows Hossain et al. (2025), Eqs. 8–9.
-   With :math:`G_{\max} = K_{\mathrm{stress}}/(c\,K_{\mathrm{strain}})`,
-   where :math:`c` is the instrument compliance (upper + lower on ARES),
+   The compliance correction follows Hossain et al. (2025), Eqs. 15–19.
+   The instrument compliance :math:`c = 1/K_{\theta}` (upper + lower on
+   ARES, in rad/(N·m)) acts in series with the sample and caps the
+   compliance-free measurable modulus at
+   :math:`G_{\max} = K_{\mathrm{stress}}/(c\,K_{\mathrm{strain}})`. In
+   compliance form the instrument only adds :math:`1/G_{\max}` to the
+   storage compliance:
+
+   .. math::
+
+      J'_{m} = J'_{s} + \frac{1}{G_{\max}}, \qquad J''_{m} = J''_{s},
+
+   so the corrected compliances are
 
    .. math::
 
       J'_{c} = J'_{m} - \frac{1}{G_{\max}}, \qquad J''_{c} = J''_{m},
 
-   i.e.
+   with :math:`J' = G'/(G'^{2} + G''^{2})` and
+   :math:`J'' = G''/(G'^{2} + G''^{2})`. The corrected moduli are
+   converted back with
 
    .. math::
 
-      G'_{c} &= \frac{G'_{m}\,(1 - G'_{m}/G_{\max}) - G''^{2}_{m}/G_{\max}}
-                      {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}, \\
-      G''_{c} &= \frac{G''_{m}}
-                       {(1 - G'_{m}/G_{\max})^{2} + (G''_{m}/G_{\max})^{2}}.
+      G'_{c} = \frac{J'_{c}}{J'^{2}_{c} + J''^{2}_{c}}, \qquad
+      G''_{c} = \frac{J''_{c}}{J'^{2}_{c} + J''^{2}_{c}}.
 
-   ``G_max`` and ``instrument_compliance`` (:math:`1/G_{\max}`) are
-   stored in ``details``. A warning is logged when the measured
-   :math:`G'` or :math:`G''` exceeds :math:`0.1\,G_{\max}`, above which
-   the correction becomes unreliable.
+   This is algebraically equivalent to the modulus form (Hossain et al.,
+   Eqs. 8–9). In either form the correction grows quickly as
+   :math:`G'_{m}` approaches :math:`G_{\max}`, where small errors in the
+   measured moduli or in :math:`c` are strongly amplified. ``G_max`` and
+   ``instrument_compliance``
+   (:math:`1/G_{\max}`) are stored in ``details``. Measured :math:`G'`
+   or :math:`G''` above :math:`0.1\,G_{\max}` must be corrected for the
+   instrument compliance; this is logged as a warning.
 
    **Phase delay (stress control).** A time delay :math:`\varepsilon`
    between the recorded stress and strain rotates the measured modulus,
    :math:`G^{*}_{m}e^{i\omega\varepsilon}`, and leaks part of the large
    inertia term :math:`I\omega^{2}` into :math:`G''` (Angerman et al.,
    2026). ``OWChirpAnalysis(phase_delay_ms=...)`` removes it before the
-   inertia correction; calibrate it once per instrument and protocol with
-   ``OWChirpAnalysis.calibrate_phase_delay`` against a discrete frequency
-   sweep on the same sample. ``OWChirpAnalysis.phase_correct`` applies the
-   same correction to moduli already inertia corrected by TRIOS. The
-   uncorrected modulus is kept in the ``raw storage modulus``,
-   ``raw loss modulus`` and ``raw phase angle`` columns; a raw phase above
+   inertia correction. The delay is optional (default 0) and depends on
+   the instrument and chirp protocol, not on the sample: calibrate it once
+   with ``OWChirpAnalysis.calibrate_phase_delay`` against a discrete
+   frequency sweep and reuse the value. ``OWChirpAnalysis.phase_correct``
+   applies the same correction to moduli already inertia corrected by
+   TRIOS. The uncorrected modulus is kept in the ``raw storage modulus``,
+   ``raw loss modulus`` and ``raw phase angle`` columns; these raw columns
+   are never corrected, including for the phase delay. A raw phase above
    175° (inertia dominated) is logged as a warning. Stress-controlled
    Arbitrary Wave steps also record the protocol checks of Hudson-Kershaw
    et al. (2024) in ``details``: ``post_chirp_rest``,

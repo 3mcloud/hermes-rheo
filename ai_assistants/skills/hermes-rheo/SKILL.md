@@ -246,10 +246,11 @@ signals = chirp.measurements[0].datasets[1]
   uncorrected values are kept in the `raw storage modulus`,
   `raw loss modulus` and `raw phase angle` columns, and the constants in
   `details` (`"G_max"`, `"correction_constants"`, ...).
-- `phase_delay_ms` removes the stress–strain time delay of
-  stress-controlled instruments before the inertia correction. Calibrate
-  it with `OWChirpAnalysis.calibrate_phase_delay` against a discrete
-  frequency sweep of the same sample. `OWChirpAnalysis.phase_correct`
+- `phase_delay_ms` (optional, default 0) removes the stress–strain time delay
+  of stress-controlled instruments before the inertia correction. It depends
+  on the instrument and chirp protocol, not the sample: calibrate it once
+  with `OWChirpAnalysis.calibrate_phase_delay` against a discrete frequency
+  sweep and reuse it. The raw columns are never corrected. `OWChirpAnalysis.phase_correct`
   applies the same correction to moduli already corrected for inertia by
   TRIOS.
 - `owchirp_waiting_time` selects the part of the signal used for the FFT
