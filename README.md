@@ -129,8 +129,7 @@ instead of writing its own parsing, FFT, shifting or fitting code. See its
 
 Bug reports and contributions are welcome through
 [GitHub issues](https://github.com/3mcloud/hermes-rheo/issues); see
-[CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
-[Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citation
 

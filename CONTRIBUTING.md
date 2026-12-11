@@ -1,7 +1,6 @@
 # Contributing to hermes-rheo
 
-Bug reports, feature requests and pull requests are welcome. By taking part
-you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Bug reports, feature requests and pull requests are welcome.
 
 ## Reporting bugs and requesting features
 
