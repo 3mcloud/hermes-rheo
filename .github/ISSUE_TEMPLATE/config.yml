@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/3mcloud/hermes-rheo/security/advisories/new
+    about: Report security issues privately, not as a public issue.
+  - name: Documentation and tutorials
+    url: https://3mcloud.github.io/hermes-rheo/
+    about: API reference and tutorial book.

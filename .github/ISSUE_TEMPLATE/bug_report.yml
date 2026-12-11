@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in hermes-rheo fails or gives wrong results.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please remove confidential sample information
+        from any code or data you attach. Report security issues privately as
+        described in [SECURITY.md](https://github.com/3mcloud/hermes-rheo/blob/main/SECURITY.md).
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal example
+      description: A short script that reproduces the problem. Attach a small data file if needed.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Error message or traceback
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: hermes-rheo version
+      description: "`import hermes_rheo; print(hermes_rheo.__version__)`"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.12, Windows 11
+    validations:
+      required: true
+  - type: input
+    id: instrument
+    attributes:
+      label: Instrument and export format
+      description: Only for problems with reading data files.
+      placeholder: "ARES-G2, TRIOS 5 Send To LIMS / HR-30, TRIOS 6 Export to Plain Text (full) / MCR 702, RheoCompass .csv"

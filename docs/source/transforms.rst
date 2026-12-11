@@ -16,31 +16,123 @@ OWChirp Analysis (recommended)
 ------------------------------
 Time-resolved viscoelastic-moduli extraction from Arbitrary Wave /
 Frequency Chirp steps.  Implements the *Optimally Windowed Chirp*
-technique of Geri *et al.* (2018) [#ref-Geri2018]_; the
-strain-controlled-instrument workflow is documented in
-Perego (2025) [#ref-Perego2025]_.
+technique [#ref-Geri2018]_ [#ref-Perego2025]_.
 
 .. note::
 
-   **OWChirp measurement modes.** OWChirp measurements were originally
-   only available via the TRIOS *Arbitrary Wave* generator on the
-   `TA Instruments <https://www.tainstruments.com/>`_ **ARES-G2** and
-   **DHR** series, which export only the transient stress and strain
-   signal.  ``OWChirpAnalysis`` was developed to Fourier-transform
-   that signal into frequency-domain moduli.
+   **Note on TA Instruments.** OWChirp measurements made using
+   `TA Instruments <https://www.tainstruments.com/>`_ were originally
+   performed with the TRIOS *Arbitrary Wave* method on the **ARES-G2**
+   and **DHR** series. These instruments export the transient stress
+   and strain signals, which ``OWChirpAnalysis`` Fourier-transforms
+   into frequency-domain moduli.
 
-   Alternatives:
+   Available methods by instrument:
 
-   * **ARES-G3** ships a native TRIOS *Frequency Chirp* method that
-     exports both transient and pre-computed frequency-domain data.
-   * **DHR series** — the same *Frequency Chirp* method can be
-     enabled by requesting an activation key from
-     `TA Instruments <https://www.tainstruments.com/>`_.
-   * **ARES-G2** — the *Arbitrary Wave* macro remains the only option.
+   * **ARES-G2** and **DHR series** — *Arbitrary Wave* only.
+   * **ARES-G3** — *Arbitrary Wave* and the native TRIOS *Frequency
+     Chirp* method, which can export the transient signals together
+     with the frequency-domain moduli calculated by TRIOS.
+   * **HR series** — *Arbitrary Wave* and *Frequency Chirp*.
 
-   ``OWChirpAnalysis`` handles both step types; for Frequency Chirp
-   steps it also applies inertia and compliance compensation using
-   the geometry constants exported by TRIOS.
+   On both the ARES-G3 and the HR series, the *Frequency Chirp* method is
+   enabled by purchasing an instrument-specific activation key from
+   `TA Instruments <https://www.tainstruments.com/>`_.
+
+   ``OWChirpAnalysis`` handles both step types and applies the same
+   instrument correction to both.
+
+   **Instrument correction.** With ``instrument_correction=True`` (default)
+   the moduli are corrected with the constants exported in the TRIOS
+   header (stored in ``details["correction_constants"]``), with the
+   exception of the strain constant, which uses the measured gap (the
+   ``strain constant`` column recorded with the step):
+
+   * **Stress control** (HR/DHR): instrument inertia and bearing
+     friction are removed first, :math:`G^{*} \leftarrow G^{*}_{m} +
+     (I\omega^{2} - i\mu\omega)K_{\mathrm{stress}}/K_{\mathrm{strain}}`
+     (Hudson-Kershaw et al., 2024), then the compliance correction below.
+   * **Strain control** (ARES-G2/G3): compliance only. The torque is
+     measured on the stationary transducer side, so the geometry inertia
+     is not corrected. On ARES-G2 and ARES-G3 test data the
+     compliance-corrected chirp moduli agree with a TRIOS discrete
+     frequency sweep of the same sample within about 3 %, while adding
+     :math:`I\omega^{2}` overestimates :math:`G'` at high frequency. The
+     ARES ``Friction Enabled`` value is kept as metadata only.
+
+   The compliance correction follows Hossain et al. (2025), Eqs. 15–19.
+   The instrument compliance :math:`c = 1/K_{\theta}` (upper + lower on
+   ARES, in rad/(N·m)) acts in series with the sample and caps the
+   compliance-free measurable modulus at
+   :math:`G_{\max} = K_{\mathrm{stress}}/(c\,K_{\mathrm{strain}})`. In
+   compliance form the instrument only adds :math:`1/G_{\max}` to the
+   storage compliance:
+
+   .. math::
+
+      J'_{m} = J'_{s} + \frac{1}{G_{\max}}, \qquad J''_{m} = J''_{s},
+
+   so the corrected compliances are
+
+   .. math::
+
+      J'_{c} = J'_{m} - \frac{1}{G_{\max}}, \qquad J''_{c} = J''_{m},
+
+   with :math:`J' = G'/(G'^{2} + G''^{2})` and
+   :math:`J'' = G''/(G'^{2} + G''^{2})`. The corrected moduli are
+   converted back with
+
+   .. math::
+
+      G'_{c} = \frac{J'_{c}}{J'^{2}_{c} + J''^{2}_{c}}, \qquad
+      G''_{c} = \frac{J''_{c}}{J'^{2}_{c} + J''^{2}_{c}}.
+
+   This is algebraically equivalent to the modulus form (Hossain et al.,
+   Eqs. 8–9). In either form the correction grows quickly as
+   :math:`G'_{m}` approaches :math:`G_{\max}`, where small errors in the
+   measured moduli or in :math:`c` are strongly amplified. ``G_max`` and
+   ``instrument_compliance``
+   (:math:`1/G_{\max}`) are stored in ``details``. Measured :math:`G'`
+   or :math:`G''` above :math:`0.1\,G_{\max}` must be corrected for the
+   instrument compliance; this is logged as a warning.
+
+   **Phase delay (stress control).** A time delay :math:`\varepsilon`
+   between the recorded stress and strain rotates the measured modulus,
+   :math:`G^{*}_{m}e^{i\omega\varepsilon}`, and leaks part of the large
+   inertia term :math:`I\omega^{2}` into :math:`G''` (Angerman et al.,
+   2026). ``OWChirpAnalysis(phase_delay_ms=...)`` removes it before the
+   inertia correction. The delay is optional (default 0) and depends on
+   the instrument and chirp protocol, not on the sample: calibrate it once
+   with ``OWChirpAnalysis.calibrate_phase_delay`` against a discrete
+   frequency sweep and reuse the value. ``OWChirpAnalysis.phase_correct``
+   applies the same correction to moduli already inertia corrected by
+   TRIOS. The uncorrected modulus is kept in the ``raw storage modulus``,
+   ``raw loss modulus`` and ``raw phase angle`` columns; these raw columns
+   are never corrected, including for the phase delay. A raw phase above
+   175° (inertia dominated) is logged as a warning. Stress-controlled
+   Arbitrary Wave steps also record the protocol checks of Hudson-Kershaw
+   et al. (2024) in ``details``: ``post_chirp_rest``,
+   ``end_strain_rate_ratio`` and ``oversampling_ratio``.
+
+   References:
+
+   * P. Angerman, L. Faulhammer, L. Bauer, J. Haeberle and D. J. Curtis,
+     "Instrument phase errors and inertial leakage in optimally windowed
+     chirp (OWCh) rheometry", *Rheol. Acta* **65**, 735–744 (2026).
+     `doi:10.1007/s00397-026-01580-9
+     <https://doi.org/10.1007/s00397-026-01580-9>`_
+
+   * M. T. Hossain, C. W. Macosko, G. H. McKinley and R. H. Ewoldt,
+     "Instrument stiffness
+     artifacts: avoiding bad data with operational limit lines of
+     :math:`G_{\max}` and :math:`E_{\max}`", *Rheol. Acta* **64**,
+     67–79 (2025). `doi:10.1007/s00397-024-01481-9
+     <https://doi.org/10.1007/s00397-024-01481-9>`_
+   * R. E. Hudson-Kershaw, M. Das, G. H. McKinley and D. J. Curtis,
+     "σOWCh: Optimally Windowed Chirp rheometry using combined
+     motor transducer/single head rheometers", *J. Non-Newton. Fluid
+     Mech.* **333**, 105307 (2024). `doi:10.1016/j.jnnfm.2024.105307
+     <https://doi.org/10.1016/j.jnnfm.2024.105307>`_
 
 .. automodule:: hermes_rheo.transforms.owchirp_analysis
    :members: OWChirpAnalysis
@@ -143,8 +235,24 @@ log G'), or both (``tg_method``), following [#ref-RH100]_.
 
 Recovery Rheology
 -----------------
-Oscillatory (OCR) and step-strain (creep-recovery) rheology analyses
-following Lee, Weigandt, Kelley and Rogers (2019) [#ref-Lee2019]_.
+Decomposition of the total shear strain into recoverable and unrecoverable
+parts, :math:`\gamma(t) = \gamma_{rec}(t) + \gamma_{unrec}(t)`, following
+Lee, Weigandt, Kelley and Rogers (2019) [#ref-Lee2019]_. Oscillatory recovery
+(OCR) pairs forward and reverse runs, averages their sign-corrected responses
+and returns the decomposed moduli :math:`G'_{solid}`, :math:`G''_{solid}`
+and :math:`G''_{fluid}`, following Donley *et al.* (2020) [#ref-Donley2020]_
+and Burgeson and Rogers (2024) [#ref-Burgeson2024]_.
+Like the dynamic moduli :math:`G'` and :math:`G''`, which represent the total
+energy stored and dissipated per cycle, the decomposed moduli have their own
+time-averaged energetic definitions: they split the energy exchange into
+storage and dissipation due to solid-like (:math:`G'_{solid}`,
+:math:`G''_{solid}`) and fluid-like (:math:`G''_{fluid}`) contributions. Step-function recovery applies to any strain- or
+stress-controlled stepwise deformation (step strain, creep, start-up shear)
+followed by zero-stress recovery and gives the recoverable and unrecoverable
+strains and rates from which the recoverable modulus
+:math:`G_{rec} = \sigma/\gamma_{rec}` and the flow viscosity
+:math:`\eta_{flow} = \sigma/\dot\gamma_{unrec}` follow, as in Singh *et al.*
+(2021) [#ref-Singh2021]_ and Shi and Rogers (2023) [#ref-Shi2023]_.
 
 .. automodule:: hermes_rheo.transforms.recovery_rheology
    :members: RecoveryRheology, RecoveryRheologyMeasurementSet, RecoveryRheologyResult
@@ -282,6 +390,30 @@ References
    Viscoelastic Materials*, Phys. Rev. Lett. **122**, 248003 (2019).
    DOI: `10.1103/PhysRevLett.122.248003
    <https://doi.org/10.1103/PhysRevLett.122.248003>`_.
+
+.. [#ref-Donley2020] Donley, G. J., Singh, P. K., Shetty, A. and Rogers,
+   S. A., *Elucidating the G'' overshoot in soft materials with a yield
+   transition via a time-resolved experimental strain decomposition*, Proc.
+   Natl. Acad. Sci. U.S.A. **117**\ (36), 21945--21952 (2020).
+   DOI: `10.1073/pnas.2003869117 <https://doi.org/10.1073/pnas.2003869117>`_.
+
+.. [#ref-Burgeson2024] Burgeson, E. M. and Rogers, S. A., *The mathematics
+   of oscillatory recovery rheology with applications to experiments, the
+   Cox-Merz rules, and the nonlinear modeling of common amplitude sweep
+   behaviors*, Rheol. Acta **63**, 423--442 (2024).
+   DOI: `10.1007/s00397-024-01448-w <https://doi.org/10.1007/s00397-024-01448-w>`_.
+
+.. [#ref-Singh2021] Singh, P. K., Lee, J. C.-W., Patankar, K. A. and Rogers,
+   S. A., *Revisiting the basis of transient rheological material functions:
+   Insights from recoverable strain measurements*, Journal of Rheology
+   **65**\ (2), 129--144 (2021).
+   DOI: `10.1122/8.0000154 <https://doi.org/10.1122/8.0000154>`_.
+
+.. [#ref-Shi2023] Shi, J. and Rogers, S. A., *The benefits of a formalism
+   built on recovery: Theory, experiments, and modeling*, Journal of
+   Non-Newtonian Fluid Mechanics **321**, 105113 (2023).
+   DOI: `10.1016/j.jnnfm.2023.105113
+   <https://doi.org/10.1016/j.jnnfm.2023.105113>`_.
 
 .. [#ref-MoursWinter1994] Mours, M. and Winter, H. H., *Time-resolved
    rheometry*, Rheologica Acta **33**(5), 385--397 (1994).

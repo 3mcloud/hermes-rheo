@@ -3,8 +3,8 @@ TA Instruments LIMS export format version	0
 [Header]
 Document ID	xxx
 File path	xxx
-Instrument serial number	4010-xxxx
-Instrument name	4010-xxxx
+Instrument serial number	4010-XXXX
+Instrument name	4010-XXXX
 Logged-in user at run start	Anonymous
 Run date	MM/DD/YYYY
 [Sample]
@@ -68,8 +68,8 @@ Step 24	End Of Test-Instrument : Environmental Control: On Temperature Control S
 [Parameters: File Parameters]
 Name	Anonymous
 Instrument type	AresG2
-Instrument serial number	4010-0006
-Instrument name	4010-0006
+Instrument serial number	4010-XXXX
+Instrument name	4010-XXXX
 Instrument location	Anonymous
 Company name	Anonymous
 Trios version	5.1.1.46572
