@@ -24,10 +24,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `details["recorded_gap"]`.
 - `OWChirpAnalysis(instrument_correction=True)` corrects the moduli for the
   instrument. Stress control (HR/DHR): inertia and bearing friction, then
-  compliance. Strain control (ARES-G2/G3): compliance only, since the
-  transducer is held stationary. The compliance correction is Eqs. 8-9 of
-  Hossain et al. (Rheol. Acta 64, 67-79, 2025), J'c = J'm - 1/G_max with
-  G_max = K_stress/(c·K_strain). New public
+  compliance. Strain control (ARES-G2/G3): compliance only, since the torque
+  is measured on the stationary transducer side (validated against TRIOS
+  discrete frequency sweeps on ARES-G2/G3 data). The compliance correction is
+  Eqs. 15-19 of Hossain et al. (Rheol. Acta 64, 67-79, 2025),
+  J'c = J'm - 1/G_max and J''c = J''m with G_max = K_stress/(c·K_strain),
+  converted back to G' and G''. New public
   `OWChirpAnalysis.correct_instrument_effects` and
   `OWChirpAnalysis.moduli_owchirp_strain_controlled_corrected`. Constants used
   are in `details["correction_constants"]`, with `details["G_max"]` and
@@ -35,8 +37,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   zero and listed in `details["correction_constants_missing"]`. ARES
   compliance is `Upper Compliance` + `Lower Compliance`; stress constants in
   Pa/g.cm are converted.
-- A warning is logged when the measured G' or G'' exceeds 0.1·G_max, the
-  limit above which the compliance correction is unreliable (Hossain et al.).
+- A warning is logged when the measured G' or G'' exceeds 0.1·G_max, above
+  which the compliance correction is necessary (Hossain et al.).
 - `OWChirpAnalysis(phase_delay_ms=...)` removes a stress-to-strain time delay
   from stress-controlled (HR/DHR) chirps before the inertia correction
   (Angerman et al., Rheol. Acta 65, 735-744, 2026); otherwise the inertia term

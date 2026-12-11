@@ -18,7 +18,7 @@ readme = "README.md"
 dynamic = ["version"]
 requires-python = ">=3.10, <3.14"
 license = { text = "MIT" }
-keywords = ["rheology", "viscoelasticity", "piblin", "OWChirp", "master curve"]
+keywords = ["rheology", "viscoelasticity", "python"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",

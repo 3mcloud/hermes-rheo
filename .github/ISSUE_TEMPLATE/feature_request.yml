@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a new transform, file reader or improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case
+      description: What analysis or task would this support?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work? Include an example of the API you have in mind, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Papers or other software describing the method.
+  - type: textarea
+    id: data
+    attributes:
+      label: Example data
+      description: For a new file reader, the instrument, software version and a small anonymized example file.

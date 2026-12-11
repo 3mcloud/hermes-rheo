@@ -8,26 +8,42 @@
 [![Code style: ruff](https://img.shields.io/badge/lint-ruff-red.svg)](https://github.com/astral-sh/ruff)
 
 `hermes-rheo` is a Python package for reading, visualizing and processing
-rheological data.
+rheological data, developed at
+[3M](https://www.3m.com/3M/en_US/company-us/about-3m/research-development/).
 
 It builds on the data model of [`piblin`](https://github.com/3mcloud/piblin):
-instrument exports are parsed once into a common representation, so a
-single transformation pipeline applies regardless of the source
-instrument. Supporting a new instrument only requires a new file reader.
+instrument exports are parsed once into a common representation, so the
+same transforms apply regardless of the source instrument. Supporting a
+new instrument only requires a new file reader.
+
+Transforms can be chained with `+` into a pipeline. The example below
+converts OWChirp signals recorded at several temperatures into master
+curves of G′ and G″, fits a fractional Zener model to them and computes
+the relaxation modulus G(t) from the master curves
+([tutorial data](tutorial_notebooks/tutorial_data/aresg2_trios_owchirp_tts.txt)):
 
 ```python
-from hermes_rheo import read_file, TriosRheoReader, SplitTemperatureSweep
+from hermes_rheo import TriosRheoReader, read_file
+from hermes_rheo.transforms import (CompositeMasterCurve, FitModel,
+                                    FrequencyToTime, OWChirpAnalysis)
 
-# Read a temperature sweep and split it into individual frequency sweeps
-experiment = read_file(
-    "temperature_sweep.txt",
+data = read_file(
+    "aresg2_trios_owchirp_tts.txt",
     file_reader=TriosRheoReader,
     create_composite_datasets=True,
 )
+pipeline = (
+    OWChirpAnalysis()
+    + CompositeMasterCurve(state="temperature",
+                           y_quantities=["storage modulus", "loss modulus"])
+    + FitModel(model_name="FractionalZener", minimization_algorithm="Powell")
+    + FrequencyToTime()
+)
+result = pipeline(data)
 
-frequency_sweeps = SplitTemperatureSweep(
-    n_steps=1, temp_step_interval=[5.0], temp_tolerance=1.0,
-)(experiment)
+relaxation_modulus = result.datasets[0]     # time, G(t)
+master_curves = result.datasets[1]          # G′, G″ and the fitted model
+fit_parameters = result.details["parameters"]
 ```
 
 ## Installation
@@ -79,18 +95,18 @@ The notebooks are also in [`tutorial_notebooks/`](tutorial_notebooks/):
 | # | Topic |
 | - | ----- |
 | 1 | Reading and visualizing common rheological datasets |
-| 2 | OWChirp wave design |
-| 3 | Reading and visualizing OWChirp experiments |
-| 4 | Time-temperature superposition |
-| 5 | Time-curing superposition |
+| 2 | Designing an OWChirp waveform |
+| 3 | Analyzing OWChirp experiments |
+| 4 | Time–temperature superposition |
+| 5 | Time–cure superposition |
 | 6 | Mutation number |
 | 7 | Van Gurp–Palmen and Cole–Cole plots |
-| 8 | Temperature ramp analysis |
+| 8 | Temperature-ramp analysis |
 | 9 | Kymographs (TORCh) |
 | 10 | Recovery rheology |
 | 11 | Rheological model fitting |
-| 12 | Frequency to time relaxation modulus |
-| 13 | Relaxation spectrum (pyReSpect) |
+| 12 | Relaxation modulus from SAOS data |
+| 13 | Relaxation spectrum |
 
 ## Using hermes-rheo with an AI assistant
 
@@ -100,32 +116,6 @@ instruction files for AI coding assistants (GitHub Copilot, Claude, Cursor,
 Codex, Databricks Genie Code, ...). With them, the assistant uses hermes-rheo
 instead of writing its own parsing, FFT, shifting or fitting code. See its
 [README](ai_assistants/README.md) for where to put each file.
-
-## File readers
-
-| Instrument / software | Reader |
-| --------------------- | ------ |
-| [TA Instruments](https://www.tainstruments.com/) TRIOS `.txt` | `TriosRheoReader` |
-| [Anton Paar](https://www.anton-paar.com/) RheoCompass `.csv` | `RheoCompassReader` |
-
-`hermes_rheo.read_file` selects the reader from the file extension, or takes
-one explicitly through `file_reader=`.
-
-### Exporting TRIOS files
-
-`TriosRheoReader` needs the full step-header metadata (geometry, calibration,
-wave and step parameters). Two TRIOS export paths write it:
-
-- **TRIOS 5 and earlier:** *Send To LIMS*.
-
-  ![TRIOS Send To LIMS export](docs/images/trios_export_lims.png)
-- **TRIOS 6.0 and later:** *Export* → *To Plain Text (full)…*.
-
-  ![TRIOS Export to Plain Text (full)](docs/images/trios_export_txt_full.png)
-
-The plain *To Plain Text* option strips the metadata and cannot be parsed.
-
-For other formats, write a custom reader and reuse the transforms unchanged.
 
 ## Development
 
@@ -138,7 +128,8 @@ For other formats, write a custom reader and reuse the transforms unchanged.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 Bug reports and contributions are welcome through
-[GitHub issues](https://github.com/3mcloud/hermes-rheo/issues).
+[GitHub issues](https://github.com/3mcloud/hermes-rheo/issues); see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citation
 
