@@ -16,18 +16,16 @@ OWChirp Analysis (recommended)
 ------------------------------
 Time-resolved viscoelastic-moduli extraction from Arbitrary Wave /
 Frequency Chirp steps.  Implements the *Optimally Windowed Chirp*
-technique of Geri *et al.* (2018) [#ref-Geri2018]_; the
-strain-controlled-instrument workflow is documented in
-Perego (2025) [#ref-Perego2025]_.
+technique [#ref-Geri2018]_ [#ref-Perego2025]_.
 
 .. note::
 
-   **OWChirp measurement modes.** OWChirp measurements were originally
-   only available via the TRIOS *Arbitrary Wave* generator on the
-   `TA Instruments <https://www.tainstruments.com/>`_ **ARES-G2** and
-   **DHR** series, which export only the transient stress and strain
-   signal.  ``OWChirpAnalysis`` was developed to Fourier-transform
-   that signal into frequency-domain moduli.
+   **Note on TA Instruments.** OWChirp measurements made using
+   `TA Instruments <https://www.tainstruments.com/>`_ were originally
+   performed with the TRIOS *Arbitrary Wave* method on the **ARES-G2**
+   and **DHR** series. These instruments export the transient stress
+   and strain signals, which ``OWChirpAnalysis`` Fourier-transforms
+   into frequency-domain moduli.
 
    Available methods by instrument:
 
