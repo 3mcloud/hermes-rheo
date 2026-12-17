@@ -79,3 +79,77 @@ def test_tts_returns_measurement_with_shift_data(datadir):
     master_curve.change_ref(master_curve.states[0])
     assert np.isclose(np.asarray(master_curve.datasets[1].data_arrays[1])[0], 1.0)
     assert master_curve.details["reference_state"] == master_curve.states[0]
+
+
+def _maxwell_sweeps(temperatures=(0.0, 10.0, 20.0), log_shift_per_step=0.5):
+    """Maxwell G', G'' sweeps whose time scale shifts by a known factor per state."""
+    from piblin.data import ExperimentSet
+
+    w = np.logspace(-1, 2, 25)
+    measurements = []
+    for i, temp in enumerate(temperatures):
+        tau = 10 ** (-i * log_shift_per_step)
+        wt = w * tau
+        gp, gpp = 1e5 * wt**2 / (1 + wt**2), 1e5 * wt / (1 + wt**2)
+        dataset = OneDimensionalCompositeDataset(
+            data_arrays=[w, gp, gpp, np.full_like(w, temp)],
+            data_array_names=[
+                "angular frequency",
+                "storage modulus",
+                "loss modulus",
+                "temperature",
+            ],
+            data_array_units=["rad/s", "Pa", "Pa", "°C"],
+            default_independent_name="angular frequency",
+            default_dependent_name="storage modulus",
+        )
+        measurements.append(Measurement(datasets=[dataset], conditions={"temperature": temp}))
+    return ExperimentSet(measurements=measurements)
+
+
+def test_composite_master_curve_shares_shift_factors(datadir):
+    """Share the complex-modulus shift factors by default; fit each quantity otherwise."""
+    from hermes_rheo.transforms.automated_mastercurve import CompositeMasterCurve
+
+    def build(**kwargs):
+        data = TriosRheoReader().data_from_filepath(
+            str(datadir.join("test_aresg2_trios_frequency_sweep_tts.txt")),
+            create_composite_datasets=True,
+        )
+        return CompositeMasterCurve(
+            n_curves=2, y_quantities=["storage modulus", "loss modulus"], **kwargs
+        )(data)
+
+    gp, gpp = build().measurements
+    np.testing.assert_allclose(gp.hparams[0], gpp.hparams[0])
+    assert gp.details["shift_mode"] == gpp.details["shift_mode"] == "shared"
+    assert gpp.details["shift_source"] == "complex modulus"
+
+    gp.change_ref(gp.states[3])
+    assert not np.isclose(gpp.hparams[0][3], 1.0)
+
+    gp, gpp = build(shift_source=None).measurements
+    assert gp.details["shift_mode"] == "independent"
+    assert np.max(np.abs(np.log10(gp.hparams[0]) - np.log10(gpp.hparams[0]))) > 0.5
+
+
+def test_master_curve_applies_given_shift_factors():
+    """Apply user shift factors without fitting, given per state or as a dict."""
+    a_t = [1.0, 0.5, 0.2]
+    by_list = AutomatedMasterCurve(y="loss modulus", shift_factors=a_t)(_maxwell_sweeps())
+    by_dict = AutomatedMasterCurve(
+        y="loss modulus", shift_factors={20.0: 0.2, 0.0: 1.0, 10.0: 0.5}
+    )(_maxwell_sweeps())
+
+    for result in (by_list, by_dict):
+        np.testing.assert_allclose(result.hparams[0], a_t)
+        assert result.details["shift_mode"] == "shared"
+    with pytest.raises(ValueError, match="3 states"):
+        AutomatedMasterCurve(shift_factors=[1.0, 0.5])(_maxwell_sweeps())
+
+
+def test_master_curve_computes_missing_complex_modulus():
+    """Compute |G*| from G' and G'' with a warning when the column is missing."""
+    with pytest.warns(UserWarning, match="complex modulus"):
+        result = AutomatedMasterCurve(y="complex modulus")(_maxwell_sweeps())
+    np.testing.assert_allclose(np.log10(result.hparams[0]), [0.0, -0.5, -1.0], atol=0.05)

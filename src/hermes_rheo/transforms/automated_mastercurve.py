@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 from mastercurves import MasterCurve
@@ -74,6 +76,56 @@ def _shared_items(dicts):
     for other in dicts[1:]:
         shared = {k: v for k, v in shared.items() if k in other and np.array_equal(other[k], v)}
     return shared
+
+
+_DIMENSIONLESS = {"tan(delta)", "phase angle", "loss factor"}
+
+
+def _xy_arrays(dataset, x, y):
+    """Return the *x* and *y* arrays of *dataset*.
+
+    A missing ``"complex modulus"`` is computed as
+    ``sqrt(G'^2 + G''^2)`` from ``"storage modulus"`` and ``"loss modulus"``.
+    """
+    names = list(dataset.data_array_names)
+    if y in names or y != "complex modulus":
+        dataset.switch_coordinates(independent_name=x, dependent_name=y)
+        return np.asarray(dataset.x_values, float), np.asarray(dataset.y_values, float)
+    if "storage modulus" not in names or "loss modulus" not in names:
+        raise ValueError(
+            "'complex modulus' is not in the data and cannot be computed: "
+            "'storage modulus' and 'loss modulus' are also needed."
+        )
+    warnings.warn(
+        "'complex modulus' is not in the data; computed as "
+        "sqrt(storage modulus**2 + loss modulus**2).",
+        UserWarning,
+        stacklevel=4,
+    )
+    arrays = dict(zip(names, dataset.data_arrays, strict=False))
+    gp = np.asarray(arrays["storage modulus"], float)
+    gpp = np.asarray(arrays["loss modulus"], float)
+    return np.asarray(arrays[x], float), np.sqrt(gp**2 + gpp**2)
+
+
+def _align_shifts(values, states, name):
+    """Return *values* (a sequence or a ``{state: factor}`` dict) ordered like *states*."""
+    if isinstance(values, dict):
+        keys = np.asarray(list(values), float)
+        out = []
+        for s in states:
+            match = np.flatnonzero(np.isclose(keys, float(s)))
+            if match.size == 0:
+                raise ValueError(f"{name} has no entry for state {s}.")
+            out.append(float(list(values.values())[match[0]]))
+        return out
+    values = [float(v) for v in np.ravel(values)]
+    if len(values) != len(states):
+        raise ValueError(
+            f"{name} has {len(values)} entries but there are {len(states)} states; "
+            "pass one factor per state (in the sorted state order) or a {state: factor} dict."
+        )
+    return values
 
 
 class MasterCurveMeasurement(Measurement):
@@ -165,6 +217,8 @@ class MasterCurveMeasurement(Measurement):
                     master_curve.huncertainties[0], float
                 ).tolist(),
                 "vertical_shift": bool(master_curve.vparams),
+                "shift_mode": getattr(master_curve, "shift_mode", "independent"),
+                "shift_source": getattr(master_curve, "shift_source", y),
             }
         )
         if master_curve.vparams:
@@ -270,6 +324,25 @@ class AutomatedMasterCurve(MeasurementSetTransform):
     ref_state_idx : int, optional
         Index into the ordered states of the reference state; if given, the
         shift factors are re-referenced to it.
+    shift_factors : sequence of float or dict, optional
+        Horizontal shift factors to apply instead of fitting them, e.g. the
+        shift factors of another quantity. Either one factor per state in the
+        final state order (after ``sort_states``/``reverse_data``) or a
+        ``{state: factor}`` dict. When given, no superposition is run.
+    vertical_shift_factors : sequence of float or dict, optional
+        Vertical shift factors to apply with ``shift_factors``. Only used
+        when ``shift_factors`` is given.
+    shift_uncertainties, vertical_shift_uncertainties : sequence of float or dict, optional
+        Uncertainties to report with the applied shift factors (zeros if
+        None).
+    shift_source : str, optional
+        Label of the quantity the applied shift factors come from; stored in
+        ``details["shift_source"]``.
+
+    Notes
+    -----
+    If ``y="complex modulus"`` is not in the data, it is computed from
+    ``"storage modulus"`` and ``"loss modulus"`` and a warning is raised.
 
     Returns
     -------
@@ -300,10 +373,20 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         measurements=None,
         sort_states=True,
         ref_state_idx=None,
+        shift_factors=None,
+        vertical_shift_factors=None,
+        shift_uncertainties=None,
+        vertical_shift_uncertainties=None,
+        shift_source=None,
         *args,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        self.shift_factors = shift_factors
+        self.vertical_shift_factors = vertical_shift_factors
+        self.shift_uncertainties = shift_uncertainties
+        self.vertical_shift_uncertainties = vertical_shift_uncertainties
+        self.shift_source = shift_source
         self.state = state
         self.state_mode = state_mode
         self.x = x
@@ -341,10 +424,7 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             measurements_to_use = [target.measurements[i] for i in self.measurements]
 
         for measurement in measurements_to_use:
-            dataset = measurement.datasets[0]
-            dataset.switch_coordinates(independent_name=self.x, dependent_name=self.y)
-            x_values = dataset.x_values
-            y_values = dataset.y_values
+            x_values, y_values = _xy_arrays(measurement.datasets[0], self.x, self.y)
 
             # Only NaNs in log(y) (non-positive y) are dropped.
             log_x_values = np.log(x_values)
@@ -371,10 +451,18 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         master_curve.add_data(x_data, y_data, states)
         master_curve.add_htransform(Multiply())
 
-        if self.vertical_shift:
+        apply_vertical = self.vertical_shift
+        if self.shift_factors is not None:
+            apply_vertical = self.vertical_shift_factors is not None
+        if apply_vertical:
             master_curve.add_vtransform(Multiply())
 
-        master_curve.superpose()
+        if self.shift_factors is None:
+            master_curve.superpose()
+            master_curve.shift_mode = "independent"
+            master_curve.shift_source = self.y
+        else:
+            self._apply_fixed_shifts(master_curve, states)
 
         if self.ref_state_idx is not None:
             master_curve.change_ref(master_curve.states[self.ref_state_idx])
@@ -387,9 +475,39 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             master_curve, self.state, self.x, self.y, units, conditions, details
         )
 
+    def _apply_fixed_shifts(self, master_curve, states):
+        """Set user-supplied shift factors on *master_curve* without fitting."""
+        zeros = [0.0] * len(states)
+
+        def aligned(values, name, default):
+            return default if values is None else _align_shifts(values, states, name)
+
+        master_curve.hparams = [aligned(self.shift_factors, "shift_factors", None)]
+        master_curve.huncertainties = [
+            aligned(self.shift_uncertainties, "shift_uncertainties", list(zeros))
+        ]
+        if master_curve.vtransforms:
+            master_curve.vparams = [
+                aligned(self.vertical_shift_factors, "vertical_shift_factors", None)
+            ]
+            master_curve.vuncertainties = [
+                aligned(
+                    self.vertical_shift_uncertainties, "vertical_shift_uncertainties", list(zeros)
+                )
+            ]
+        master_curve._shift_data()
+        master_curve.shift_mode = "shared"
+        master_curve.shift_source = self.shift_source or "user"
+
 
 class CompositeMasterCurve(MeasurementSetTransform):
     """Build one master curve per y-quantity.
+
+    By default all quantities share one set of shift factors, fitted on
+    ``shift_source`` (the complex modulus): under time-temperature (or
+    time-cure) superposition G', G'' and tan(delta) at a given state share
+    the same shift factor. Pass ``shift_source=None`` to fit each quantity
+    independently instead.
 
     Returns a :class:`MasterCurveSet` (a piblin measurement set) holding one
     :class:`MasterCurveMeasurement` per quantity, usable by downstream steps
@@ -409,6 +527,22 @@ class CompositeMasterCurve(MeasurementSetTransform):
     ref_temp_idx : int, optional
         Index into the sorted states of the reference state; if given, each
         master curve is re-referenced to it.
+    shift_source : str or None, default "complex modulus"
+        Quantity whose fitted shift factors are applied to every quantity in
+        ``y_quantities``. It need not be one of ``y_quantities``; if it is
+        ``"complex modulus"`` and missing from the data, it is computed from
+        the storage and loss moduli (with a warning). With
+        ``vertical_shift=True`` the source's vertical shift factors are also
+        shared, except for dimensionless quantities (``"tan(delta)"``,
+        ``"phase angle"``, ``"loss factor"``), which are not shifted
+        vertically. If None, each quantity is superposed independently, so
+        each gets its own shift factors.
+
+    Notes
+    -----
+    ``details["shift_mode"]`` (``"shared"`` or ``"independent"``) and
+    ``details["shift_source"]`` of each master curve record which shift
+    factors were used.
 
     References
     ----------
@@ -431,6 +565,7 @@ class CompositeMasterCurve(MeasurementSetTransform):
         measurements=None,
         sort_states=True,
         ref_temp_idx=None,
+        shift_source="complex modulus",
         *args,
         **kwargs,
     ):
@@ -452,20 +587,46 @@ class CompositeMasterCurve(MeasurementSetTransform):
         self.measurements = measurements
         self.sort_states = sort_states
         self.ref_temp_idx = ref_temp_idx
+        self.shift_source = shift_source
+
+    def _curve(self, target, y, **settings):
+        return AutomatedMasterCurve(
+            state=self.state,
+            state_mode=self.state_mode,
+            x=self.x,
+            y=y,
+            vertical_shift=self.vertical_shift,
+            reverse_data=self.reverse_data,
+            measurements=self.measurements,
+            sort_states=self.sort_states,
+            **settings,
+        ).apply_to(target, make_copy=False)
 
     def _apply(self, target, **kwargs):
-        curves = [
-            AutomatedMasterCurve(
-                state=self.state,
-                state_mode=self.state_mode,
-                x=self.x,
-                y=yq,
-                vertical_shift=self.vertical_shift,
-                reverse_data=self.reverse_data,
-                measurements=self.measurements,
-                sort_states=self.sort_states,
-                ref_state_idx=self.ref_temp_idx,
-            ).apply_to(target, make_copy=False, **kwargs)
-            for yq in self.y_quantities
-        ]
+        if self.shift_source is None:
+            curves = [
+                self._curve(target, yq, ref_state_idx=self.ref_temp_idx) for yq in self.y_quantities
+            ]
+            return MasterCurveSet(curves, quantities=self.y_quantities)
+
+        source = self._curve(target, self.shift_source, ref_state_idx=self.ref_temp_idx)
+        source.details["shift_mode"] = "shared"
+        mc = source.master_curve
+        curves = []
+        for yq in self.y_quantities:
+            if str(yq).strip().lower() == str(self.shift_source).strip().lower():
+                curves.append(source)
+                continue
+            vertical = bool(mc.vparams) and yq not in _DIMENSIONLESS
+            curves.append(
+                self._curve(
+                    target,
+                    yq,
+                    shift_factors=list(mc.hparams[0]),
+                    shift_uncertainties=list(mc.huncertainties[0]),
+                    vertical_shift_factors=list(mc.vparams[0]) if vertical else None,
+                    vertical_shift_uncertainties=(list(mc.vuncertainties[0]) if vertical else None),
+                    shift_source=self.shift_source,
+                )
+            )
         return MasterCurveSet(curves, quantities=self.y_quantities)
