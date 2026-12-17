@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `CompositeMasterCurve(shift_source="complex modulus")` fits the shift
+  factors once on `shift_source` and applies them to every quantity, so
+  G′, G″ and tan δ share one a_T per state (and one b_T with
+  `vertical_shift=True`; dimensionless quantities are not shifted
+  vertically). `shift_source=None` keeps independent shifting per quantity.
+- `AutomatedMasterCurve(shift_factors=..., vertical_shift_factors=...)`
+  applies given shift factors (list in state order or `{state: factor}`)
+  without fitting. A missing `"complex modulus"` is computed from the
+  storage and loss moduli with a warning. `details["shift_mode"]` and
+  `details["shift_source"]` record which shift factors were used.
 - `RecoveryRheology(max_step_duration=...)` excludes step-function loading
   steps longer than the given duration (and their transient recoveries),
   e.g. where the recoverable strain has levelled off and its rate is not
@@ -67,6 +77,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Excel export). `plot_step_results(quantity="rate")` plots them.
 
 ### Changed
+- `CompositeMasterCurve` now shares the complex-modulus shift factors
+  across quantities by default; previously each quantity was superposed
+  independently (now `shift_source=None`).
 - The tutorial book is published at
   <https://3mcloud.github.io/hermes-rheo/tutorial_notebooks/> (formerly
   `/tutorials/`, easily confused with the API docs' `tutorials.html`), and the

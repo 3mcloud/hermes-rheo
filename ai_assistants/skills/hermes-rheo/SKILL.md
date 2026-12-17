@@ -306,7 +306,15 @@ mc.to_excel(RESULTS / "master_curve.xlsx")
 - Several quantities with shared shift factors:
   `CompositeMasterCurve(n_curves=3, y_quantities=["storage modulus", "loss modulus", "tan(delta)"], state="temperature", x="angular frequency")(sweeps)`;
   call `change_ref` on each of `result.measurements`; select one with
-  `result.get_mastercurve("loss modulus")`.
+  `result.get_mastercurve("loss modulus")`. The shift factors are fitted
+  once on `shift_source` (default `"complex modulus"`, computed from G′ and
+  G″ with a warning if the column is missing) and applied to every
+  quantity. `shift_source="tan(delta)"` uses tan δ instead;
+  `shift_source=None` fits each quantity independently (each gets its own
+  a_T). `details["shift_mode"]` / `details["shift_source"]` record the choice.
+- Apply known shift factors without fitting:
+  `AutomatedMasterCurve(y="loss modulus", shift_factors={T: a_T, ...})`
+  (or a list in sorted state order; `vertical_shift_factors=` likewise).
 - Set `vertical_shift=True` only if the curves are also shifted vertically
   (default `False`).
 - For one sweep step that spans several temperatures, apply
