@@ -77,6 +77,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Excel export). `plot_step_results(quantity="rate")` plots them.
 
 ### Changed
+- `mastercurves` (GPL-3.0) is no longer a required dependency, so a plain
+  `pip install hermes-rheo` pulls in no GPL-licensed code. Install the new
+  `mastercurves` extra (`pip install "hermes-rheo[mastercurves]"`, also in
+  `all`) to use `AutomatedMasterCurve` and `CompositeMasterCurve`; without
+  it they raise an `ImportError` naming the extra. `mastercurves` is
+  imported only when a master curve is built.
 - `CompositeMasterCurve` now shares the complex-modulus shift factors
   across quantities by default; previously each quantity was superposed
   independently (now `shift_source=None`).

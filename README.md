@@ -63,10 +63,17 @@ uvx --from hermes-rheo --with jupyterlab jupyter lab  # temporary environment
 Python 3.10–3.13 is supported. Optional extras:
 
 ```bash
-pip install "hermes-rheo[notebooks]"   # plotting style and video export for the tutorials
-pip install "hermes-rheo[docs]"        # build the documentation
-uv add "hermes-rheo[notebooks]"        # same extras with uv
+pip install "hermes-rheo[mastercurves]"  # automated master curves (AutomatedMasterCurve, CompositeMasterCurve)
+pip install "hermes-rheo[notebooks]"     # plotting style and video export for the tutorials
+pip install "hermes-rheo[docs]"          # build the documentation
+uv add "hermes-rheo[mastercurves,notebooks]"  # same extras with uv
 ```
+
+hermes-rheo is MIT licensed. Two optional dependencies are GPL-3.0 licensed
+and are therefore not installed by default:
+[`mastercurves`](https://github.com/krlennon/mastercurves), used by
+`AutomatedMasterCurve` and `CompositeMasterCurve`, and pyRheo (below).
+Every other reader and transform works without them.
 
 [`pyRheo`](https://github.com/mirandi1/pyRheo) (GPL-3.0, not on PyPI) is an
 optional dependency used by `FitModel` for fractional and classical

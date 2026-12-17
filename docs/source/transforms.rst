@@ -166,6 +166,13 @@ Time–Temperature Superposition
 ------------------------------
 Automated master-curve construction via the data-driven Gaussian-process
 method of Lennon, McKinley and Swan (2023) [#ref-Lennon2023]_.
+The `mastercurves <https://github.com/krlennon/mastercurves>`_ package is an
+optional dependency (GPL-3.0) and is imported only when a master curve is
+built:
+
+.. code-block:: bash
+
+   pip install "hermes-rheo[mastercurves]"
 
 .. automodule:: hermes_rheo.transforms.automated_mastercurve
    :members: AutomatedMasterCurve, CompositeMasterCurve, MasterCurveMeasurement, MasterCurveSet

@@ -43,8 +43,13 @@ building blocks instead of re-implementing them.
 
 ```bash
 pip install hermes-rheo                 # or: uv pip install hermes-rheo
+pip install "hermes-rheo[mastercurves]" # AutomatedMasterCurve / CompositeMasterCurve
 pip install "hermes-rheo[notebooks]"    # SciencePlots style and video export
 ```
+
+`AutomatedMasterCurve` and `CompositeMasterCurve` need the
+`mastercurves` extra (GPL-3.0, so not installed by default). Without it
+they raise an `ImportError` naming the extra; every other tool works.
 
 In a notebook, use `%pip install ...` and restart the kernel if
 `hermes_rheo` was already imported (on Databricks:

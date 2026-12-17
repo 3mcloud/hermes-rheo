@@ -37,7 +37,8 @@ where your tool expects project instructions (see `README.md`).
 
 ## Installation
 
-- `pip install "hermes-rheo[notebooks]"`. In a notebook use `%pip install`
+- `pip install "hermes-rheo[mastercurves,notebooks]"` (`mastercurves` is
+  needed for master curves). In a notebook use `%pip install`
   and restart the kernel (on Databricks: `dbutils.library.restartPython()`).
 - pyRheo, for classical and fractional models in `FitModel`:
   `pip install git+https://github.com/mirandi1/pyRheo.git`
