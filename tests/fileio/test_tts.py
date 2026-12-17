@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 import pytest
 from piblin.data import Measurement, OneDimensionalCompositeDataset
@@ -153,3 +155,13 @@ def test_master_curve_computes_missing_complex_modulus():
     with pytest.warns(UserWarning, match="complex modulus"):
         result = AutomatedMasterCurve(y="complex modulus")(_maxwell_sweeps())
     np.testing.assert_allclose(np.log10(result.hparams[0]), [0.0, -0.5, -1.0], atol=0.05)
+
+
+def test_master_curve_requires_optional_mastercurves(monkeypatch):
+    """Explain how to install mastercurves when it is missing."""
+    import hermes_rheo.transforms.automated_mastercurve as amc
+
+    monkeypatch.setitem(sys.modules, "mastercurves", None)
+    monkeypatch.delitem(vars(amc), "MasterCurveExtended", raising=False)
+    with pytest.raises(ImportError, match=r"hermes-rheo\[mastercurves\]"):
+        AutomatedMasterCurve(y="loss modulus")(_maxwell_sweeps())

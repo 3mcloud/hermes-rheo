@@ -2,8 +2,6 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from mastercurves import MasterCurve
-from mastercurves.transforms import Multiply
 from piblin.data import MeasurementSet, OneDimensionalCompositeDataset
 from piblin.data.data_collections.measurement import Measurement
 from piblin.transform.abc.measurement_set_transform import MeasurementSetTransform
@@ -13,50 +11,88 @@ from hermes_rheo.transforms.states_to_conditions import summarize_state
 
 METHOD = "mastercurves (Gaussian-process superposition; Lennon et al. 2023, doi:10.1017/dce.2023.3)"
 
+_MASTERCURVES_INSTALL_HINT = (
+    "AutomatedMasterCurve and CompositeMasterCurve require the optional "
+    "dependency mastercurves (GPL-3.0). Install it with:\n\n"
+    '    pip install "hermes-rheo[mastercurves]"'
+)
 
-class MasterCurveExtended(MasterCurve):
-    """:class:`mastercurves.MasterCurve` with an Excel export."""
 
-    def to_excel(self, filename):
-        """Write original and shifted data to an Excel file in long format.
+def _import_mastercurves():
+    """Return ``(MasterCurve, Multiply)`` from mastercurves, imported on first use."""
+    try:
+        from mastercurves import MasterCurve
+        from mastercurves.transforms import Multiply
+    except ImportError as exc:
+        raise ImportError(_MASTERCURVES_INSTALL_HINT) from exc
+    return MasterCurve, Multiply
 
-        Columns are ``State``, ``X_Transformed``, ``Y_Transformed``,
-        ``X_Data`` and ``Y_Data``. Values are returned to linear scale
-        (the master curve works on log-transformed data).
 
-        Parameters
-        ----------
-        filename : str or path-like
-            Output ``.xlsx`` path.
-
-        Raises
-        ------
-        ValueError
-            If the master curve has not been constructed.
-        """
-        if (
-            not hasattr(self, "states")
-            or not hasattr(self, "xtransformed")
-            or not hasattr(self, "ytransformed")
-        ):
-            raise ValueError(
-                "Master curve data is missing. Ensure the master curve is properly constructed."
-            )
-
-        def flat_exp(blocks):
-            return np.exp([val for block in blocks for val in block])
-
-        df_long = pd.DataFrame(
+def _master_curve_class():
+    """Return :class:`MasterCurveExtended`, creating it on first use."""
+    cls = globals().get("MasterCurveExtended")
+    if cls is None:
+        master_curve_base, _ = _import_mastercurves()
+        cls = type(
+            "MasterCurveExtended",
+            (master_curve_base,),
             {
-                "State": np.repeat(self.states, [len(block) for block in self.xtransformed]),
-                "X_Transformed": flat_exp(self.xtransformed),
-                "Y_Transformed": flat_exp(self.ytransformed),
-                "X_Data": flat_exp(self.xdata),
-                "Y_Data": flat_exp(self.ydata),
-            }
+                "__doc__": ":class:`mastercurves.MasterCurve` with an Excel export.",
+                "__module__": __name__,
+                "to_excel": _master_curve_to_excel,
+            },
         )
-        df_long.to_excel(filename, index=False)
-        print(f"Data has been exported to {filename}.")
+        globals()["MasterCurveExtended"] = cls
+    return cls
+
+
+def __getattr__(name):
+    # mastercurves is optional, so MasterCurveExtended is only built when requested.
+    if name == "MasterCurveExtended":
+        return _master_curve_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _master_curve_to_excel(self, filename):
+    """Write original and shifted data to an Excel file in long format.
+
+    Columns are ``State``, ``X_Transformed``, ``Y_Transformed``,
+    ``X_Data`` and ``Y_Data``. Values are returned to linear scale
+    (the master curve works on log-transformed data).
+
+    Parameters
+    ----------
+    filename : str or path-like
+        Output ``.xlsx`` path.
+
+    Raises
+    ------
+    ValueError
+        If the master curve has not been constructed.
+    """
+    if (
+        not hasattr(self, "states")
+        or not hasattr(self, "xtransformed")
+        or not hasattr(self, "ytransformed")
+    ):
+        raise ValueError(
+            "Master curve data is missing. Ensure the master curve is properly constructed."
+        )
+
+    def flat_exp(blocks):
+        return np.exp([val for block in blocks for val in block])
+
+    df_long = pd.DataFrame(
+        {
+            "State": np.repeat(self.states, [len(block) for block in self.xtransformed]),
+            "X_Transformed": flat_exp(self.xtransformed),
+            "Y_Transformed": flat_exp(self.ytransformed),
+            "X_Data": flat_exp(self.xdata),
+            "Y_Data": flat_exp(self.ydata),
+        }
+    )
+    df_long.to_excel(filename, index=False)
+    print(f"Data has been exported to {filename}.")
 
 
 def _units_by_name(measurement):
@@ -300,6 +336,10 @@ class AutomatedMasterCurve(MeasurementSetTransform):
     [1]_. Data are log-transformed; horizontal shifts (and optionally
     vertical shifts) are multiplicative.
 
+    ``mastercurves`` is GPL-3.0 licensed and therefore an optional
+    dependency, imported only when shift factors are fitted or applied.
+    Install it with ``pip install "hermes-rheo[mastercurves]"``.
+
     Parameters
     ----------
     state : str, default "temperature"
@@ -447,7 +487,8 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             x_data = x_data[::-1]
             y_data = y_data[::-1]
 
-        master_curve = MasterCurveExtended()
+        _, Multiply = _import_mastercurves()
+        master_curve = _master_curve_class()()
         master_curve.add_data(x_data, y_data, states)
         master_curve.add_htransform(Multiply())
 
