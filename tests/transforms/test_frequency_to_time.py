@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import piblin.data.datasets.abc.split_datasets.one_dimensional_composite_dataset as one_d_composite_dataset
 import pytest
@@ -36,6 +38,29 @@ def _make_synthetic_maxwell_measurement(g0=1e5, tau=2.0, n_points=240):
         source="Synthetic single-mode Maxwell in frequency domain",
     )
     return Measurement(datasets=[ds], conditions={"method": "Frequency sweep (synthetic)"})
+
+
+PRONY_TAU = np.logspace(-5, 2, 8)
+PRONY_G = np.full(8, 1e5 / 8)
+
+
+def _make_prony_solid_measurement(equilibrium_modulus=1e4):
+    omega = np.logspace(-2, 6, 81)
+    wt = np.outer(omega, PRONY_TAU)
+    gp = equilibrium_modulus + (PRONY_G * wt**2 / (1.0 + wt**2)).sum(axis=1)
+    gpp = (PRONY_G * wt / (1.0 + wt**2)).sum(axis=1)
+    ds = one_d_composite_dataset.OneDimensionalCompositeDataset(
+        data_arrays=[omega, gp, gpp],
+        data_array_names=["angular frequency", "storage modulus", "loss modulus"],
+        data_array_units=["rad/s", "Pa", "Pa"],
+        default_independent_name="angular frequency",
+        default_dependent_name="storage modulus",
+    )
+    return Measurement(datasets=[ds])
+
+
+def _non_terminal_warnings(records):
+    return [r for r in records if "terminal flow" in str(r.message)]
 
 
 def test_frequency_to_time_end_to_end_frequency_sweep(datadir):
@@ -143,6 +168,51 @@ def test_frequency_to_time_reconstructs_synthetic_maxwell():
     interior = (t > 10.0 * t[0]) & (t < t[-1] / 10.0)
     assert np.count_nonzero(interior) > 20
     np.testing.assert_allclose(g_recon[interior], g_exact[interior], rtol=0.15)
+
+
+def test_frequency_to_time_equilibrium_modulus_recovers_solid_relaxation_modulus():
+    ge = 1e4
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        plain = FrequencyToTime()(_make_prony_solid_measurement(ge))
+    assert len(_non_terminal_warnings(records)) == 1
+
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        corrected = FrequencyToTime(equilibrium_modulus="auto")(_make_prony_solid_measurement(ge))
+    assert _non_terminal_warnings(records) == []
+
+    t, g_plain = plain.datasets[0].data_arrays[:2]
+    g_auto = corrected.datasets[0].data_arrays[1]
+    g_exact = ge + (PRONY_G * np.exp(-np.outer(t, 1.0 / PRONY_TAU))).sum(axis=1)
+    window = (t > 10.0 * t[0]) & (t < t[-1] / 2.0)
+    assert np.max(np.abs(g_plain[window] / g_exact[window] - 1.0)) > 0.3
+    np.testing.assert_allclose(g_auto[window], g_exact[window], rtol=0.01)
+
+    offset = corrected.details["frequency_to_time"]["equilibrium_modulus"]
+    assert offset == pytest.approx(ge, rel=0.15)
+    assert corrected.details["frequency_to_time"]["settings"]["equilibrium_modulus"] == "auto"
+    assert corrected.details["frequency_to_time_result"].equilibrium_modulus == offset
+    np.testing.assert_allclose(
+        corrected.datasets[0].data_arrays[2], plain.datasets[0].data_arrays[2]
+    )
+
+
+def test_frequency_to_time_equilibrium_modulus_value_and_terminal_liquid():
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        plain = FrequencyToTime()(_make_synthetic_maxwell_measurement())
+        auto = FrequencyToTime(equilibrium_modulus="auto")(_make_synthetic_maxwell_measurement())
+    assert _non_terminal_warnings(records) == []
+    assert auto.details["frequency_to_time"]["equilibrium_modulus"] < 1e-3 * 1e5
+
+    shifted = FrequencyToTime(equilibrium_modulus=250.0)(_make_synthetic_maxwell_measurement())
+    np.testing.assert_allclose(
+        shifted.datasets[0].data_arrays[1] - plain.datasets[0].data_arrays[1], 250.0
+    )
+
+    with pytest.raises(ValueError, match="equilibrium_modulus"):
+        FrequencyToTime(equilibrium_modulus="plateau")
 
 
 def test_frequency_to_time_reports_mrae_on_synthetic_maxwell():

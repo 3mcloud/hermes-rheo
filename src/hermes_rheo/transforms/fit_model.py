@@ -477,7 +477,8 @@ class FitModel(MeasurementSetTransform):
         Fit :math:`G'(\omega), G''(\omega)` (default) or :math:`G(t)`.
     time_name, relaxation_name : str, optional
         Array names for ``domain="relaxation"``. Default ``"time"`` and
-        ``"G_from_eta1"`` (the output of ``FrequencyToTime``).
+        ``"G_from_eta1"`` (the output of ``FrequencyToTime``; use its
+        ``equilibrium_modulus="auto"`` for solids).
 
     References
     ----------
