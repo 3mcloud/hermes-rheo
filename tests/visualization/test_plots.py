@@ -14,7 +14,10 @@ from piblin.data import ExperimentSet  # noqa: E402
 
 from hermes_rheo.file_readers.trios_rheo_txt import TriosRheoReader  # noqa: E402
 from hermes_rheo.lve_models import MultiModeMaxwellModel, Protocols  # noqa: E402
-from hermes_rheo.transforms.automated_mastercurve import AutomatedMasterCurve  # noqa: E402
+from hermes_rheo.transforms.automated_mastercurve import (  # noqa: E402
+    AutomatedMasterCurve,
+    CompositeMasterCurve,
+)
 from hermes_rheo.transforms.fit_model import FitModel  # noqa: E402
 from hermes_rheo.transforms.relaxation_spectrum import RelaxationSpectrum  # noqa: E402
 from hermes_rheo.transforms.shift_factor_models import ShiftFactorModel  # noqa: E402
@@ -177,6 +180,17 @@ def test_plot_master_curve_labels_from_dataset(tts_experiment, show_gp, n_panels
     colorbar_ax = fig.axes[-1]
     assert colorbar_ax.get_ylabel() == "temperature (°C)"
     assert colorbar_ax.get_ylim()[0] > colorbar_ax.get_ylim()[1]  # lowest state on top
+
+
+def test_plot_master_curve_of_curve_with_shared_shifts(tts_experiment):
+    result = CompositeMasterCurve(
+        n_curves=2, y_quantities=["storage modulus", "loss modulus"], state="temperature"
+    )(tts_experiment)
+    loss = result.get_mastercurve("loss modulus")
+    assert loss.master_curve.shift_mode == "shared"
+    _, axes = plot_master_curve(loss)
+    assert len(axes) == 3
+    assert len(axes[1].lines) == 2 * len(loss.states)  # data + GP mean per state
 
 
 def test_plot_master_curve_highest_state_on_top(tts_experiment):

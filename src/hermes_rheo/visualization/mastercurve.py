@@ -81,6 +81,11 @@ def plot_master_curve(
     norm = matplotlib.colors.Normalize(states.min(), states.max())
     colors = colormap(norm(states))
 
+    if show_gp and len(fit.gps) < len(fit.states):
+        # Curves built from fixed (e.g. shared) shift factors are not superposed, so
+        # their Gaussian processes are fitted only when this panel needs them.
+        fit._fit_gps()
+
     n_panels = 3 if show_gp else 2
     fig, axes = plt.subplots(
         1,
