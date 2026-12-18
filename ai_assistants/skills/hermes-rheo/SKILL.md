@@ -302,7 +302,7 @@ T_REF = 20
 mc.change_ref(min(mc.states, key=lambda T: abs(T - T_REF)))   # must be one of mc.states
 fig, axes = plot_master_curve(mc)
 
-wlf = ShiftFactorModel(model="WLF")(mc)          # or model="Arrhenius"
+wlf = ShiftFactorModel(model="WLF", weighted=True)(mc)   # or model="Arrhenius"
 wlf.print_parameters()
 fig, ax = plot_shift_factors(wlf)
 
@@ -331,7 +331,15 @@ mc.to_excel(RESULTS / "master_curve.xlsx")
   overlap less than `min_overlap=0.1` (`details["neighbour_overlap"]`); tell
   the user, since those shifts are not determined by the data.
 - Set `vertical_shift=True` only if the curves are also shifted vertically
-  (default `False`).
+  (default `False`); it fits a free b_T per state. For the usual entropic
+  correction of polymer moduli use `vertical_shift="entropic"`:
+  b_T = T_ref/T in kelvin (°C converted; density neglected), only a_T is
+  fitted, and tan δ / phase angle are never shifted vertically. It needs a
+  temperature `state`.
+- `ShiftFactorModel(weighted=True)` fits WLF / Arrhenius to the steps
+  between neighbouring states, weighted by their fit uncertainties
+  (`details["horizontal_step_uncertainties"]`), so poorly constrained steps
+  count less. It needs a master curve, not a `(T, a_T)` tuple.
 - For one sweep step that spans several temperatures, apply
   `SplitTemperatureSweep()` first.
 
@@ -545,7 +553,8 @@ All return `(fig, ax)` or `(fig, axes)`; most accept `ax=`.
   `data_array_units`.
 - **`InconsistentMeasurementsError`** with a TRIOS file containing different
   test types: use `to_experiments=False` or `default_coords="uniform"`.
-- **`change_ref` fails:** the reference must be one of `mc.states`.
+- **`change_ref` raises `ValueError` "... nearest: X":** the reference
+  must be one of `mc.states`; pick the nearest state.
 - **Master-curve warning "sits on shift_bounds":** the step was truncated;
   widen `shift_bounds` (e.g. `(1e-4, 1)`). **"overlap by less than
   min_overlap":** the two curves barely overlap after shifting, so their

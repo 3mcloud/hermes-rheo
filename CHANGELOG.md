@@ -27,6 +27,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `details["shifts_at_bound"]` and `details["neighbour_overlap"]` record the
   checks. Use `shift_bounds=(1e-4, 1)` for time–temperature superposition
   through the glass transition.
+- `AutomatedMasterCurve(vertical_shift="entropic")` (and
+  `CompositeMasterCurve`) applies the entropic vertical shift
+  b_T = T_ref/T (absolute temperatures; density changes neglected) and fits
+  only the horizontal shifts. Dimensionless quantities (tan δ, phase angle,
+  loss factor) are not shifted; temperatures in °C are converted to K.
+  `details["vertical_shift"]` is `"entropic"`.
+- `ShiftFactorModel(weighted=True)` fits WLF and Arrhenius to the steps
+  Δlog a_T between neighbouring states, weighted by their uncertainties
+  from the master-curve fit, so poorly constrained steps count less.
+  `WLFModel.fit` and `ArrheniusModel.fit` accept `step_uncertainties`.
+- `details["horizontal_step_uncertainties"]` and
+  `details["vertical_step_uncertainties"]` hold the uncertainty of each
+  shift relative to its neighbour, from which `change_ref` propagates the
+  uncertainties to any reference state.
 - `FrequencyToTime(equilibrium_modulus=...)` adds the constant that
   `G_from_eta1` misses for solids and for data that do not reach terminal
   flow: η′ = G″/ω has no contribution from the equilibrium modulus or from
@@ -151,6 +165,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loop is always built from the unshifted pair-averaged strains.
 
 ### Fixed
+- `MasterCurveMeasurement.change_ref` propagates the shift uncertainties
+  from the fitted neighbour steps for any reference state and on repeated
+  calls. mastercurves' `change_ref` used the wrong step for states below the
+  reference and left the uncertainties unchanged after the first call. With
+  `vertical_shift=True`, `change_ref` no longer fails with a `ValueError`
+  about an inhomogeneous array. A reference that is not one of `states` now
+  raises a `ValueError` naming the nearest state instead of being ignored.
 - `RecoveryRheology(method="oscillatory")`: the loss moduli G″_tot,
   G″_solid and G″_fluid are 2⟨γ̇_x σ⟩/(ω γ_0²) and the Fourier G″ is the
   out-of-phase stress over the strain amplitude. Both carried an extra
