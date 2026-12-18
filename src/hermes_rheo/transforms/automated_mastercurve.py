@@ -192,6 +192,48 @@ def _shared_items(dicts):
 
 _DIMENSIONLESS = {"tan(delta)", "phase angle", "loss factor"}
 
+_CELSIUS_UNITS = {"°c", "c", "degc", "deg c", "℃", "celsius"}
+_KELVIN_UNITS = {"k", "kelvin"}
+
+
+def _check_vertical_shift(vertical_shift):
+    """Validate the ``vertical_shift`` setting."""
+    if vertical_shift not in (True, False, "entropic"):
+        raise ValueError(
+            f"vertical_shift must be True, False or 'entropic', got {vertical_shift!r}."
+        )
+
+
+def _kelvin(states, unit, state):
+    """Return *states* in kelvin, given their *unit* (°C or K)."""
+    unit_key = str(unit).strip().lower()
+    temperatures = np.asarray(states, float)
+    if unit_key in _CELSIUS_UNITS:
+        temperatures = temperatures + 273.15
+    elif unit_key not in _KELVIN_UNITS:
+        raise ValueError(
+            f"vertical_shift='entropic' needs '{state}' to be a temperature in °C or K, "
+            f"but its unit is {unit!r}."
+        )
+    if np.any(temperatures <= 0):
+        raise ValueError("vertical_shift='entropic' needs absolute temperatures above 0 K.")
+    return temperatures
+
+
+def _set_entropic_shifts(master_curve, kelvin):
+    """Add fixed vertical shift factors b_T = T_ref/T to *master_curve*.
+
+    The reference is the state whose horizontal shift factor is 1, so both
+    shifts refer to the same state.
+    """
+    _, multiply = _import_mastercurves()
+    ref = int(np.argmin(np.abs(np.log(np.asarray(master_curve.hparams[0], float)))))
+    master_curve.add_vtransform(multiply())
+    master_curve.vparams = [(kelvin[ref] / kelvin).tolist()]
+    master_curve.vuncertainties = [[0.0] * len(kelvin)]
+    master_curve.vertical_shift_mode = "entropic"
+    master_curve._shift_data()
+
 
 def _xy_arrays(dataset, x, y):
     """Return the *x* and *y* arrays of *dataset*.
@@ -401,7 +443,11 @@ class MasterCurveMeasurement(Measurement):
                 "horizontal_shift_uncertainties": np.asarray(
                     master_curve.huncertainties[0], float
                 ).tolist(),
-                "vertical_shift": bool(master_curve.vparams),
+                "vertical_shift": (
+                    getattr(master_curve, "vertical_shift_mode", True)
+                    if master_curve.vparams
+                    else False
+                ),
                 "shift_mode": getattr(master_curve, "shift_mode", "independent"),
                 "shift_source": getattr(master_curve, "shift_source", y),
             }
@@ -515,7 +561,7 @@ class MasterCurveSet(MeasurementSet):
 
 
 class AutomatedMasterCurve(MeasurementSetTransform):
-    """Superpose a measurement set into a master curve (Gaussian-process method).
+    r"""Superpose a measurement set into a master curve (Gaussian-process method).
 
     Wraps the ``mastercurves`` package, which learns a Gaussian-process model
     of the data and finds shift factors by maximum a posteriori estimation
@@ -539,8 +585,14 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         Name of the abscissa array.
     y : str, default "storage modulus"
         Name of the ordinate array.
-    vertical_shift : bool, default False
-        Also fit multiplicative vertical shift factors.
+    vertical_shift : bool or "entropic", default False
+        ``True`` also fits multiplicative vertical shift factors.
+        ``"entropic"`` instead applies the fixed factor
+        :math:`b_T = T_\mathrm{ref}/T` (absolute temperatures) to ``y``, the
+        entropic correction of rubber elasticity with density changes
+        neglected [2]_, and fits only the horizontal shifts. It needs a
+        temperature ``state`` in °C or K and cannot be used for dimensionless
+        quantities (``"tan(delta)"``, ``"phase angle"``, ``"loss factor"``).
     reverse_data : bool, default False
         Reverse the (sorted) data order before superposition.
     measurements : list of int, optional
@@ -618,6 +670,8 @@ class AutomatedMasterCurve(MeasurementSetTransform):
        matter science", Data-Centric Engineering 4, e13 (2023).
        https://doi.org/10.1017/dce.2023.3
        Code: https://github.com/krlennon/mastercurves
+    .. [2] Ferry, J. D. Viscoelastic Properties of Polymers, 3rd ed., Wiley,
+       New York (1980), Chapter 11.
     """
 
     def __init__(
@@ -646,6 +700,12 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         if not 0 < lo < hi:
             raise ValueError(f"shift_bounds must satisfy 0 < lower < upper, got {shift_bounds}.")
         self.shift_bounds = (lo, hi)
+        _check_vertical_shift(vertical_shift)
+        if vertical_shift == "entropic" and y in _DIMENSIONLESS:
+            raise ValueError(
+                f"vertical_shift='entropic' scales moduli; '{y}' is dimensionless and is "
+                "not shifted vertically."
+            )
         self.min_overlap = min_overlap
         self.shift_factors = shift_factors
         self.vertical_shift_factors = vertical_shift_factors
@@ -712,19 +772,34 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             x_data = x_data[::-1]
             y_data = y_data[::-1]
 
+        units = _units_by_name(measurements_to_use[0])
+        entropic = self.vertical_shift == "entropic"
+        if entropic:
+            kelvin = _kelvin(states, units.get(self.state, ""), self.state)
+
         _, Multiply = _import_mastercurves()
         master_curve = _master_curve_class()()
         master_curve.add_data(x_data, y_data, states)
         master_curve.add_htransform(Multiply(bounds=self.shift_bounds))
 
-        apply_vertical = self.vertical_shift
-        if self.shift_factors is not None:
+        if self.shift_factors is None:
+            apply_vertical = bool(self.vertical_shift) and not entropic
+        else:
             apply_vertical = self.vertical_shift_factors is not None
         if apply_vertical:
             master_curve.add_vtransform(Multiply())
 
         if self.shift_factors is None:
+            if entropic:
+                # Fit the horizontal shifts to the entropy-corrected data (reference:
+                # first state), then restore the measured data and its GP fits.
+                master_curve.ydata = [
+                    y + np.log(kelvin[0] / t) for y, t in zip(y_data, kelvin, strict=True)
+                ]
             master_curve.superpose()
+            if entropic:
+                master_curve.ydata = y_data
+                master_curve._fit_gps(overwrite=True)
             master_curve.shift_mode = "independent"
             master_curve.shift_source = self.y
             _shift_diagnostics(
@@ -732,12 +807,13 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             )
         else:
             self._apply_fixed_shifts(master_curve, states)
+        if entropic and not apply_vertical:
+            _set_entropic_shifts(master_curve, kelvin)
         _store_step_uncertainties(master_curve)
 
         if self.ref_state_idx is not None:
             master_curve.change_ref(master_curve.states[self.ref_state_idx])
 
-        units = _units_by_name(measurements_to_use[0])
         conditions = _shared_items([m.conditions for m in measurements_to_use])
         conditions.pop(self.state, None)
         details = _shared_items([m.details for m in measurements_to_use])
@@ -771,7 +847,7 @@ class AutomatedMasterCurve(MeasurementSetTransform):
 
 
 class CompositeMasterCurve(MeasurementSetTransform):
-    """Build one master curve per y-quantity.
+    r"""Build one master curve per y-quantity.
 
     By default all quantities share one set of shift factors, fitted on
     ``shift_source`` (the complex modulus): under time-temperature (or
@@ -805,8 +881,11 @@ class CompositeMasterCurve(MeasurementSetTransform):
         ``vertical_shift=True`` the source's vertical shift factors are also
         shared, except for dimensionless quantities (``"tan(delta)"``,
         ``"phase angle"``, ``"loss factor"``), which are not shifted
-        vertically. If None, each quantity is superposed independently, so
-        each gets its own shift factors.
+        vertically. With ``vertical_shift="entropic"`` every quantity except
+        the dimensionless ones gets :math:`b_T = T_\mathrm{ref}/T`; shifting
+        on ``"tan(delta)"`` then gives horizontal shift factors that are
+        independent of any vertical shift. If None, each quantity is
+        superposed independently, so each gets its own shift factors.
     shift_bounds, min_overlap
         See :class:`AutomatedMasterCurve`; apply to every fitted master
         curve (the ``shift_source`` curve, or each quantity if
@@ -852,6 +931,7 @@ class CompositeMasterCurve(MeasurementSetTransform):
 
         if y_quantities is None or len(y_quantities) != n_curves:
             raise ValueError("y_quantities must be a list of length n_curves")
+        _check_vertical_shift(vertical_shift)
 
         self.n_curves = n_curves
         self.y_quantities = y_quantities
@@ -873,7 +953,11 @@ class CompositeMasterCurve(MeasurementSetTransform):
             state_mode=self.state_mode,
             x=self.x,
             y=y,
-            vertical_shift=self.vertical_shift,
+            vertical_shift=(
+                False
+                if self.vertical_shift == "entropic" and y in _DIMENSIONLESS
+                else self.vertical_shift
+            ),
             reverse_data=self.reverse_data,
             measurements=self.measurements,
             sort_states=self.sort_states,
@@ -898,7 +982,10 @@ class CompositeMasterCurve(MeasurementSetTransform):
             if str(yq).strip().lower() == str(self.shift_source).strip().lower():
                 curves.append(source)
                 continue
-            vertical = bool(mc.vparams) and yq not in _DIMENSIONLESS
+            # Entropic factors follow from the states, so each curve sets its own.
+            vertical = (
+                bool(mc.vparams) and yq not in _DIMENSIONLESS and self.vertical_shift != "entropic"
+            )
             curve = self._curve(
                 target,
                 yq,

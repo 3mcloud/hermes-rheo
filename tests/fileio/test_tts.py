@@ -84,8 +84,13 @@ def test_tts_returns_measurement_with_shift_data(datadir):
     assert master_curve.details["reference_state"] == master_curve.states[0]
 
 
-def _maxwell_sweeps(temperatures=(0.0, 10.0, 20.0), log_shift_per_step=0.5):
-    """Maxwell G', G'' sweeps whose time scale shifts by a known factor per state."""
+def _maxwell_sweeps(
+    temperatures=(0.0, 10.0, 20.0), log_shift_per_step=0.5, entropic=False, unit="°C"
+):
+    """Maxwell G', G'' sweeps whose time scale shifts by a known factor per state.
+
+    With ``entropic=True`` the moduli also scale with the absolute temperature.
+    """
     from piblin.data import ExperimentSet
 
     w = np.logspace(-1, 2, 25)
@@ -93,16 +98,18 @@ def _maxwell_sweeps(temperatures=(0.0, 10.0, 20.0), log_shift_per_step=0.5):
     for i, temp in enumerate(temperatures):
         tau = 10 ** (-i * log_shift_per_step)
         wt = w * tau
-        gp, gpp = 1e5 * wt**2 / (1 + wt**2), 1e5 * wt / (1 + wt**2)
+        g0 = 1e5 * ((temp + 273.15) / 273.15 if entropic else 1.0)
+        gp, gpp = g0 * wt**2 / (1 + wt**2), g0 * wt / (1 + wt**2)
         dataset = OneDimensionalCompositeDataset(
-            data_arrays=[w, gp, gpp, np.full_like(w, temp)],
+            data_arrays=[w, gp, gpp, gpp / gp, np.full_like(w, temp)],
             data_array_names=[
                 "angular frequency",
                 "storage modulus",
                 "loss modulus",
+                "tan(delta)",
                 "temperature",
             ],
-            data_array_units=["rad/s", "Pa", "Pa", "°C"],
+            data_array_units=["rad/s", "Pa", "Pa", "", unit],
             default_independent_name="angular frequency",
             default_dependent_name="storage modulus",
         )
@@ -233,6 +240,40 @@ def test_master_curve_change_ref_propagates_step_uncertainties():
 
     with pytest.raises(ValueError, match="nearest: 30"):
         mc.change_ref(29.0)
+
+
+def test_master_curve_entropic_vertical_shift():
+    """b_T = T_ref/T in kelvin; only the horizontal shifts are fitted."""
+    from hermes_rheo.transforms.automated_mastercurve import CompositeMasterCurve
+
+    temperatures = (0.0, 20.0, 40.0, 60.0)
+    kelvin = np.array(temperatures) + 273.15
+    data = _maxwell_sweeps(temperatures, entropic=True)
+
+    master = AutomatedMasterCurve(y="storage modulus", vertical_shift="entropic")(data)
+    assert np.allclose(np.diff(np.log10(master.hparams[0])), -0.5, atol=0.01)
+    assert np.allclose(master.vparams[0], kelvin[0] / kelvin)
+    assert master.details["vertical_shift"] == "entropic"
+    master.change_ref(master.states[2])
+    assert np.allclose(master.vparams[0], kelvin[2] / kelvin)
+
+    curves = CompositeMasterCurve(
+        n_curves=2,
+        y_quantities=["loss modulus", "tan(delta)"],
+        vertical_shift="entropic",
+        shift_source="tan(delta)",
+    )(data)
+    loss, tan_delta = curves.measurements
+    assert np.allclose(loss.vparams[0], kelvin[0] / kelvin)
+    assert not tan_delta.vparams
+    assert np.allclose(loss.hparams[0], tan_delta.hparams[0])
+
+    with pytest.raises(ValueError, match="dimensionless"):
+        AutomatedMasterCurve(y="tan(delta)", vertical_shift="entropic")
+    with pytest.raises(ValueError, match="temperature in °C or K"):
+        AutomatedMasterCurve(y="storage modulus", vertical_shift="entropic")(
+            _maxwell_sweeps(unit="s")
+        )
 
 
 def test_master_curve_does_not_flag_unshifted_states():
