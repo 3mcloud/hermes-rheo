@@ -207,6 +207,23 @@ def test_master_curve_flags_shifts_on_bound_and_low_overlap():
     assert not [w for w in record if "master curve:" in str(w.message)]
 
 
+def test_shift_diagnostics_flags_shift_just_inside_bound():
+    """Count a shift the optimiser stops slightly inside the bound as on the bound."""
+    from types import SimpleNamespace
+
+    from hermes_rheo.transforms.automated_mastercurve import _shift_diagnostics
+
+    log_steps = [-1.9999, -1.99, -0.5]  # 1e-4 and 1e-2 decades inside the 1e-2 bound
+    master_curve = SimpleNamespace(
+        states=[0.0, 10.0, 20.0, 30.0],
+        hparams=[10 ** np.concatenate([[0.0], np.cumsum(log_steps)])],
+        xtransformed=[np.linspace(0.0, 1.0, 5)] * 4,
+    )
+    with pytest.warns(UserWarning, match="sits on shift_bounds"):
+        _shift_diagnostics(master_curve, (1e-2, 1), None, "storage modulus", "temperature")
+    assert master_curve.shifts_at_bound == [[0.0, 10.0]]
+
+
 def test_master_curve_change_ref_propagates_step_uncertainties():
     """Accumulate the neighbour-step uncertainties from the new reference on both sides."""
     steps = np.array([0.0, 0.1, 0.2, 0.3])

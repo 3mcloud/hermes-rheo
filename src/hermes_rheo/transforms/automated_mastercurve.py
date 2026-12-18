@@ -284,6 +284,10 @@ def _align_shifts(values, states, name):
 
 _DIAGNOSTICS = ("shift_bounds", "shifts_at_bound", "neighbour_overlap")
 
+#: A neighbour shift within this many decades of a bound counts as on the bound,
+#: whatever the bound; the optimiser can stop slightly inside it.
+_BOUND_TOL_DECADES = 1e-3
+
 
 def _diagnostic_details(master_curve):
     """Details entries for the fit checks stored by :func:`_shift_diagnostics`."""
@@ -300,19 +304,21 @@ def _shift_diagnostics(master_curve, bounds, min_overlap, y, state):
     """Flag fitted neighbour shifts that sit on a bound or rest on little data overlap.
 
     Stores ``shift_bounds``, ``shifts_at_bound`` (pairs of neighbouring
-    states whose shift ratio equals a bound other than 1) and
+    states whose shift ratio lies within ``_BOUND_TOL_DECADES`` of a bound
+    other than 1) and
     ``neighbour_overlap`` (shared log-x range of each neighbouring pair of
     shifted curves, as a fraction of the narrower curve's range) on
     *master_curve* and warns about both.
     """
     states = [float(s) for s in master_curve.states]
     a_t = np.asarray(master_curve.hparams[0], float)
-    ratios = a_t[1:] / a_t[:-1]
+    log_ratios = np.log10(a_t[1:] / a_t[:-1])
     # A ratio of 1 is no shift (e.g. a cured sample), not a truncated one.
+    log_bounds = [np.log10(b) for b in bounds if b != 1]
     at_bound = [
         [states[i], states[i + 1]]
-        for i, ratio in enumerate(ratios)
-        if any(b != 1 and np.isclose(ratio, b, rtol=1e-6) for b in bounds)
+        for i, log_ratio in enumerate(log_ratios)
+        if any(abs(log_ratio - lb) <= _BOUND_TOL_DECADES for lb in log_bounds)
     ]
 
     overlap = []
