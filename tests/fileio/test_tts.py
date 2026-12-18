@@ -113,13 +113,13 @@ def test_composite_master_curve_shares_shift_factors(datadir):
     """Share the complex-modulus shift factors by default; fit each quantity otherwise."""
     from hermes_rheo.transforms.automated_mastercurve import CompositeMasterCurve
 
-    def build(**kwargs):
+    def build(y_quantities=("storage modulus", "loss modulus"), **kwargs):
         data = TriosRheoReader().data_from_filepath(
             str(datadir.join("test_aresg2_trios_frequency_sweep_tts.txt")),
             create_composite_datasets=True,
         )
         return CompositeMasterCurve(
-            n_curves=2, y_quantities=["storage modulus", "loss modulus"], **kwargs
+            n_curves=len(y_quantities), y_quantities=list(y_quantities), **kwargs
         )(data)
 
     gp, gpp = build().measurements
@@ -129,6 +129,10 @@ def test_composite_master_curve_shares_shift_factors(datadir):
 
     gp.change_ref(gp.states[3])
     assert not np.isclose(gpp.hparams[0][3], 1.0)
+
+    (source,) = build(y_quantities=["complex modulus"]).measurements
+    assert source.details["shift_mode"] == "shared"
+    np.testing.assert_allclose(source.hparams[0], gpp.hparams[0])
 
     gp, gpp = build(shift_source=None).measurements
     assert gp.details["shift_mode"] == "independent"

@@ -294,6 +294,14 @@ class MasterCurveMeasurement(Measurement):
         self.master_curve.change_ref(state)
         self.__init__(self.master_curve, *self._build_args, reference_state=state)
 
+    def _refresh(self):
+        """Rebuild datasets and details after attributes of ``master_curve`` changed."""
+        self.__init__(
+            self.master_curve,
+            *self._build_args,
+            reference_state=self.details["reference_state"],
+        )
+
     def plot(self, *args, **kwargs):
         """Plot the master curve; see :meth:`mastercurves.MasterCurve.plot`."""
         return self.master_curve.plot(*args, **kwargs)
@@ -651,8 +659,9 @@ class CompositeMasterCurve(MeasurementSetTransform):
             return MasterCurveSet(curves, quantities=self.y_quantities)
 
         source = self._curve(target, self.shift_source, ref_state_idx=self.ref_temp_idx)
-        source.details["shift_mode"] = "shared"
         mc = source.master_curve
+        mc.shift_mode = "shared"
+        source._refresh()
         curves = []
         for yq in self.y_quantities:
             if str(yq).strip().lower() == str(self.shift_source).strip().lower():
