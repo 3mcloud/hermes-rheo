@@ -18,9 +18,11 @@ _LN10 = np.log(10.0)
 class _MockMasterCurve:
     """Minimal stand-in exposing the attributes ShiftFactorModel reads."""
 
-    def __init__(self, states, shift_factors):
+    def __init__(self, states, shift_factors, step_uncertainties=None):
         self.states = list(states)
         self.hparams = [list(shift_factors)]
+        if step_uncertainties is not None:
+            self.hstep_uncertainties = list(step_uncertainties)
 
 
 def test_wlf_recovers_constants():
@@ -94,6 +96,38 @@ def test_shift_factor_model_reads_tuple_input():
     assert fit.fitted_model.activation_energy == pytest.approx(ea, rel=1e-3)
     predicted = fit.predict(temperatures)
     np.testing.assert_allclose(predicted, log_aT, atol=1e-6)
+
+
+def test_weighted_fit_downweights_uncertain_step():
+    """A large error on one poorly constrained neighbour step barely moves the weighted fit."""
+    temperatures = np.arange(-30.0, 151.0, 10.0)
+    t_ref = 20.0
+    wlf = -10.0 * (temperatures - t_ref) / (100.0 + (temperatures - t_ref))
+    arrhenius = (9.0e4 / (_R * _LN10)) * (1.0 / (temperatures + 273.15) - 1.0 / (t_ref + 273.15))
+    step_uncertainties = np.full(temperatures.size, 0.02)
+    step_uncertainties[1] = 2.0
+
+    def with_bad_first_step(log_aT):
+        log_aT = log_aT.copy()
+        log_aT[0] += 0.8
+        return _MockMasterCurve(temperatures, 10.0**log_aT, step_uncertainties)
+
+    plain = ShiftFactorModel(model="WLF")(with_bad_first_step(wlf)).fitted_model
+    weighted = ShiftFactorModel(model="WLF", weighted=True)(with_bad_first_step(wlf))
+    assert weighted.weighted
+    assert weighted.fitted_model.C1 == pytest.approx(10.0, rel=1e-3)
+    assert weighted.fitted_model.C2 == pytest.approx(100.0, rel=1e-3)
+    assert abs(plain.C2 - 100.0) > 1.0
+
+    plain = ShiftFactorModel(model="Arrhenius")(with_bad_first_step(arrhenius)).fitted_model
+    weighted = ShiftFactorModel(model="Arrhenius", weighted=True)(
+        with_bad_first_step(arrhenius)
+    ).fitted_model
+    assert weighted.activation_energy == pytest.approx(9.0e4, rel=1e-3)
+    assert abs(plain.activation_energy - 9.0e4) > 1.0e3
+
+    with pytest.raises(ValueError, match="needs a master curve"):
+        ShiftFactorModel(weighted=True)((temperatures, 10.0**wlf))
 
 
 def test_shift_factor_model_rejects_unknown_model():
