@@ -1,4 +1,5 @@
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -129,6 +130,8 @@ def test_composite_master_curve_shares_shift_factors(datadir):
 
     gp.change_ref(gp.states[3])
     assert not np.isclose(gpp.hparams[0][3], 1.0)
+    for key in ("horizontal_shift_bounds", "shifts_at_bound", "neighbour_overlap"):
+        assert gpp.details[key] == gp.details[key]
 
     (source,) = build(y_quantities=["complex modulus"]).measurements
     assert source.details["shift_mode"] == "shared"
@@ -169,3 +172,42 @@ def test_master_curve_requires_optional_mastercurves(monkeypatch):
     monkeypatch.delitem(vars(amc), "MasterCurveExtended", raising=False)
     with pytest.raises(ImportError, match=r"hermes-rheo\[mastercurves\]"):
         AutomatedMasterCurve(y="loss modulus")(_maxwell_sweeps())
+
+
+def test_master_curve_flags_shifts_on_bound_and_low_overlap():
+    """Warn when a neighbour shift is truncated by shift_bounds or poorly overlapping."""
+    data = _maxwell_sweeps(log_shift_per_step=2.5)
+    with pytest.warns(UserWarning, match="sits on shift_bounds"):
+        clipped = AutomatedMasterCurve(y="storage modulus")(data)
+    np.testing.assert_allclose(np.diff(np.log10(clipped.hparams[0])), [-2.0, -2.0])
+    assert clipped.details["shifts_at_bound"] == [[0.0, 10.0], [10.0, 20.0]]
+
+    with pytest.warns(UserWarning, match="overlap by less than min_overlap") as record:
+        wide = AutomatedMasterCurve(y="storage modulus", shift_bounds=(1e-4, 1), min_overlap=0.5)(
+            _maxwell_sweeps(log_shift_per_step=2.5)
+        )
+    assert not any("sits on shift_bounds" in str(w.message) for w in record)
+    np.testing.assert_allclose(np.diff(np.log10(wide.hparams[0])), [-2.5, -2.5], atol=0.05)
+    assert wide.details["horizontal_shift_bounds"] == [1e-4, 1.0]
+    assert wide.details["shifts_at_bound"] == []
+    np.testing.assert_array_less(wide.details["neighbour_overlap"], 0.5)
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        AutomatedMasterCurve(y="storage modulus", shift_bounds=(1e-4, 1), min_overlap=None)(
+            _maxwell_sweeps(log_shift_per_step=2.5)
+        )
+    assert not [w for w in record if "master curve:" in str(w.message)]
+
+
+def test_master_curve_does_not_flag_unshifted_states():
+    """A ratio of 1 means no shift (e.g. no cure progress), not a truncated shift."""
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        mc = AutomatedMasterCurve(y="storage modulus")(_maxwell_sweeps(log_shift_per_step=0.0))
+    assert not [w for w in record if "master curve:" in str(w.message)]
+    np.testing.assert_allclose(mc.hparams[0], 1.0, atol=1e-3)
+    assert mc.details["shifts_at_bound"] == []
+
+    with pytest.raises(ValueError, match="shift_bounds"):
+        AutomatedMasterCurve(shift_bounds=(1, 1e-2))

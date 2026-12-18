@@ -164,6 +164,79 @@ def _align_shifts(values, states, name):
     return values
 
 
+_DIAGNOSTICS = ("shift_bounds", "shifts_at_bound", "neighbour_overlap")
+
+
+def _diagnostic_details(master_curve):
+    """Details entries for the fit checks stored by :func:`_shift_diagnostics`."""
+    if not hasattr(master_curve, "shift_bounds"):
+        return {}
+    return {
+        "horizontal_shift_bounds": master_curve.shift_bounds,
+        "shifts_at_bound": master_curve.shifts_at_bound,
+        "neighbour_overlap": master_curve.neighbour_overlap,
+    }
+
+
+def _shift_diagnostics(master_curve, bounds, min_overlap, y, state):
+    """Flag fitted neighbour shifts that sit on a bound or rest on little data overlap.
+
+    Stores ``shift_bounds``, ``shifts_at_bound`` (pairs of neighbouring
+    states whose shift ratio equals a bound other than 1) and
+    ``neighbour_overlap`` (shared log-x range of each neighbouring pair of
+    shifted curves, as a fraction of the narrower curve's range) on
+    *master_curve* and warns about both.
+    """
+    states = [float(s) for s in master_curve.states]
+    a_t = np.asarray(master_curve.hparams[0], float)
+    ratios = a_t[1:] / a_t[:-1]
+    # A ratio of 1 is no shift (e.g. a cured sample), not a truncated one.
+    at_bound = [
+        [states[i], states[i + 1]]
+        for i, ratio in enumerate(ratios)
+        if any(b != 1 and np.isclose(ratio, b, rtol=1e-6) for b in bounds)
+    ]
+
+    overlap = []
+    blocks = [np.asarray(b, float) for b in master_curve.xtransformed]
+    for b1, b2 in zip(blocks[:-1], blocks[1:], strict=False):
+        span = min(np.ptp(b1), np.ptp(b2)) if b1.size and b2.size else 0.0
+        if span > 0:
+            overlap.append(float((min(b1.max(), b2.max()) - max(b1.min(), b2.min())) / span))
+        else:
+            overlap.append(float("nan"))
+
+    master_curve.shift_bounds = [float(b) for b in bounds]
+    master_curve.shifts_at_bound = at_bound
+    master_curve.neighbour_overlap = overlap
+
+    if at_bound:
+        pairs = ", ".join(f"{s1:g} and {s2:g}" for s1, s2 in at_bound)
+        warnings.warn(
+            f"'{y}' master curve: the shift between neighbouring {state} states "
+            f"{pairs} sits on shift_bounds={tuple(bounds)}, so the true shift may be "
+            "larger. Widen shift_bounds (e.g. (1e-4, 1) for time-temperature "
+            "superposition near Tg) and check the result.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if min_overlap is not None:
+        low = [
+            f"{states[i]:g} and {states[i + 1]:g} ({o:.2f})"
+            for i, o in enumerate(overlap)
+            if o < min_overlap
+        ]
+        if low:
+            warnings.warn(
+                f"'{y}' master curve: shifted curves of neighbouring {state} states "
+                f"{', '.join(low)} overlap by less than min_overlap={min_overlap:g} of "
+                "the narrower curve's range, so their shift is poorly constrained by "
+                "the data.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+
 class MasterCurveMeasurement(Measurement):
     """Piblin measurement holding a superposed master curve.
 
@@ -257,6 +330,7 @@ class MasterCurveMeasurement(Measurement):
                 "shift_source": getattr(master_curve, "shift_source", y),
             }
         )
+        meta.update(_diagnostic_details(master_curve))
         if master_curve.vparams:
             meta["vertical_shift_factors"] = np.asarray(master_curve.vparams[0], float).tolist()
             meta["vertical_shift_uncertainties"] = np.asarray(
@@ -386,11 +460,32 @@ class AutomatedMasterCurve(MeasurementSetTransform):
     shift_source : str, optional
         Label of the quantity the applied shift factors come from; stored in
         ``details["shift_source"]``.
+    shift_bounds : tuple of float, default (1e-2, 1)
+        Lower and upper bounds on the ratio between the horizontal shift
+        factors of neighbouring states, in superposition order (the
+        ``bounds`` of ``mastercurves.transforms.Multiply``). The default
+        allows each step to shift by up to two decades, in one direction
+        only; an upper bound above 1 allows non-monotonic shifts. For
+        time-temperature superposition through the glass transition, where
+        one 10 °C step can exceed two decades, use ``(1e-4, 1)``.
+        Vertical shifts are solved analytically and are not bounded.
+    min_overlap : float or None, default 0.1
+        Warn when the shifted curves of two neighbouring states share less
+        than this fraction of the narrower curve's (log) abscissa range, so
+        that their shift is poorly constrained by the data. Negative
+        overlaps are gaps. ``None`` disables the check.
 
     Notes
     -----
     If ``y="complex modulus"`` is not in the data, it is computed from
     ``"storage modulus"`` and ``"loss modulus"`` and a warning is raised.
+
+    For fitted shift factors, a warning is raised when a neighbour shift
+    sits on a ``shift_bounds`` limit other than 1 (the shift may be
+    truncated) or when neighbouring curves overlap less than
+    ``min_overlap``. ``details["horizontal_shift_bounds"]``,
+    ``details["shifts_at_bound"]`` (pairs of neighbouring states) and
+    ``details["neighbour_overlap"]`` (one value per pair) record the checks.
 
     Returns
     -------
@@ -426,10 +521,17 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         shift_uncertainties=None,
         vertical_shift_uncertainties=None,
         shift_source=None,
+        shift_bounds=(1e-2, 1),
+        min_overlap=0.1,
         *args,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        lo, hi = (float(b) for b in shift_bounds)
+        if not 0 < lo < hi:
+            raise ValueError(f"shift_bounds must satisfy 0 < lower < upper, got {shift_bounds}.")
+        self.shift_bounds = (lo, hi)
+        self.min_overlap = min_overlap
         self.shift_factors = shift_factors
         self.vertical_shift_factors = vertical_shift_factors
         self.shift_uncertainties = shift_uncertainties
@@ -498,7 +600,7 @@ class AutomatedMasterCurve(MeasurementSetTransform):
         _, Multiply = _import_mastercurves()
         master_curve = _master_curve_class()()
         master_curve.add_data(x_data, y_data, states)
-        master_curve.add_htransform(Multiply())
+        master_curve.add_htransform(Multiply(bounds=self.shift_bounds))
 
         apply_vertical = self.vertical_shift
         if self.shift_factors is not None:
@@ -510,6 +612,9 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             master_curve.superpose()
             master_curve.shift_mode = "independent"
             master_curve.shift_source = self.y
+            _shift_diagnostics(
+                master_curve, self.shift_bounds, self.min_overlap, self.y, self.state
+            )
         else:
             self._apply_fixed_shifts(master_curve, states)
 
@@ -586,6 +691,10 @@ class CompositeMasterCurve(MeasurementSetTransform):
         ``"phase angle"``, ``"loss factor"``), which are not shifted
         vertically. If None, each quantity is superposed independently, so
         each gets its own shift factors.
+    shift_bounds, min_overlap
+        See :class:`AutomatedMasterCurve`; apply to every fitted master
+        curve (the ``shift_source`` curve, or each quantity if
+        ``shift_source`` is None).
 
     Notes
     -----
@@ -615,6 +724,8 @@ class CompositeMasterCurve(MeasurementSetTransform):
         sort_states=True,
         ref_temp_idx=None,
         shift_source="complex modulus",
+        shift_bounds=(1e-2, 1),
+        min_overlap=0.1,
         *args,
         **kwargs,
     ):
@@ -637,6 +748,8 @@ class CompositeMasterCurve(MeasurementSetTransform):
         self.sort_states = sort_states
         self.ref_temp_idx = ref_temp_idx
         self.shift_source = shift_source
+        self.shift_bounds = shift_bounds
+        self.min_overlap = min_overlap
 
     def _curve(self, target, y, **settings):
         return AutomatedMasterCurve(
@@ -648,6 +761,8 @@ class CompositeMasterCurve(MeasurementSetTransform):
             reverse_data=self.reverse_data,
             measurements=self.measurements,
             sort_states=self.sort_states,
+            shift_bounds=self.shift_bounds,
+            min_overlap=self.min_overlap,
             **settings,
         ).apply_to(target, make_copy=False)
 
@@ -668,15 +783,18 @@ class CompositeMasterCurve(MeasurementSetTransform):
                 curves.append(source)
                 continue
             vertical = bool(mc.vparams) and yq not in _DIMENSIONLESS
-            curves.append(
-                self._curve(
-                    target,
-                    yq,
-                    shift_factors=list(mc.hparams[0]),
-                    shift_uncertainties=list(mc.huncertainties[0]),
-                    vertical_shift_factors=list(mc.vparams[0]) if vertical else None,
-                    vertical_shift_uncertainties=(list(mc.vuncertainties[0]) if vertical else None),
-                    shift_source=self.shift_source,
-                )
+            curve = self._curve(
+                target,
+                yq,
+                shift_factors=list(mc.hparams[0]),
+                shift_uncertainties=list(mc.huncertainties[0]),
+                vertical_shift_factors=list(mc.vparams[0]) if vertical else None,
+                vertical_shift_uncertainties=(list(mc.vuncertainties[0]) if vertical else None),
+                shift_source=self.shift_source,
             )
+            # The fit checks of the source shift factors also hold for the shared curves.
+            for key in _DIAGNOSTICS:
+                setattr(curve.master_curve, key, getattr(mc, key))
+            curve._refresh()
+            curves.append(curve)
         return MasterCurveSet(curves, quantities=self.y_quantities)
