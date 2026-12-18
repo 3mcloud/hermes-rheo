@@ -199,6 +199,7 @@ from hermes_rheo.visualization import use_science_style, get_unit, axis_label
 
 use_science_style()                 # needs the [notebooks] extra
 warnings.filterwarnings("ignore")   # optimiser messages from master curves and fits
+warnings.filterwarnings("default", module="hermes_rheo")   # keep hermes-rheo data checks
 DATA = Path("data")                 # ask the user where the files are
 RESULTS = DATA.parent / "results"; RESULTS.mkdir(parents=True, exist_ok=True)
 ```
@@ -292,8 +293,10 @@ from hermes_rheo.visualization import plot_master_curve, plot_shift_factors
 sweeps = read_file(DATA / "frequency_sweep_tts.txt", file_reader=TriosRheoReader,
                    create_composite_datasets=True)
 mc = AutomatedMasterCurve(state="temperature", state_mode="average",
-                          x="angular frequency", y="storage modulus")(sweeps)
+                          x="angular frequency", y="storage modulus",
+                          shift_bounds=(1e-4, 1))(sweeps)   # up to 4 decades per step (near Tg)
 # OWChirp data: (OWChirpAnalysis() + AutomatedMasterCurve(...))(raw)
+print(mc.details["shifts_at_bound"], mc.details["neighbour_overlap"])
 
 T_REF = 20
 mc.change_ref(min(mc.states, key=lambda T: abs(T - T_REF)))   # must be one of mc.states
@@ -320,6 +323,13 @@ mc.to_excel(RESULTS / "master_curve.xlsx")
 - Apply known shift factors without fitting:
   `AutomatedMasterCurve(y="loss modulus", shift_factors={T: a_T, ...})`
   (or a list in sorted state order; `vertical_shift_factors=` likewise).
+- `shift_bounds` bounds the shift-factor ratio between neighbouring states
+  (default `(1e-2, 1)`: at most two decades per step, one direction). Use
+  `(1e-4, 1)` for time–temperature superposition through Tg; keep the
+  default for time–cure superposition. hermes-rheo warns when a step sits on
+  a bound (`details["shifts_at_bound"]`) or when neighbouring shifted curves
+  overlap less than `min_overlap=0.1` (`details["neighbour_overlap"]`); tell
+  the user, since those shifts are not determined by the data.
 - Set `vertical_shift=True` only if the curves are also shifted vertically
   (default `False`).
 - For one sweep step that spans several temperatures, apply
@@ -523,6 +533,11 @@ All return `(fig, ax)` or `(fig, axes)`; most accept `ax=`.
 - **`InconsistentMeasurementsError`** with a TRIOS file containing different
   test types: use `to_experiments=False` or `default_coords="uniform"`.
 - **`change_ref` fails:** the reference must be one of `mc.states`.
+- **Master-curve warning "sits on shift_bounds":** the step was truncated;
+  widen `shift_bounds` (e.g. `(1e-4, 1)`). **"overlap by less than
+  min_overlap":** the two curves barely overlap after shifting, so their
+  shift is a guess; report it, and prefer shared shift factors
+  (`CompositeMasterCurve`) over independent G″ shifts.
 - **Fit results change between runs:** set `np.random.seed(...)` and
   increase `num_initial_guesses`.
 - **Poor fractional-model fit to a master curve** (negative R², exponents at

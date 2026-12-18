@@ -17,6 +17,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without fitting. A missing `"complex modulus"` is computed from the
   storage and loss moduli with a warning. `details["shift_mode"]` and
   `details["shift_source"]` record which shift factors were used.
+- `AutomatedMasterCurve` and `CompositeMasterCurve` accept `shift_bounds`,
+  the bounds on the shift-factor ratio between neighbouring states
+  (previously fixed at the mastercurves default `(1e-2, 1)`, i.e. at most
+  two decades per step). After a fit, a warning is raised when a neighbour
+  shift sits on a bound other than 1 (the shift may be truncated) or when
+  the shifted neighbouring curves overlap less than `min_overlap` (default
+  0.1) of their abscissa range. `details["horizontal_shift_bounds"]`,
+  `details["shifts_at_bound"]` and `details["neighbour_overlap"]` record the
+  checks. Use `shift_bounds=(1e-4, 1)` for time–temperature superposition
+  through the glass transition.
 - `RecoveryRheology(max_step_duration=...)` excludes step-function loading
   steps longer than the given duration (and their transient recoveries),
   e.g. where the recoverable strain has levelled off and its rate is not
