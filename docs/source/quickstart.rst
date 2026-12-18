@@ -23,8 +23,14 @@ Optional extras:
 
 .. code-block:: console
 
-   pip install "hermes-rheo[notebooks]"   # SciencePlots and OpenCV for the tutorials
-   uv add "hermes-rheo[notebooks]"        # same extras with uv
+   pip install "hermes-rheo[mastercurves]"  # AutomatedMasterCurve and CompositeMasterCurve
+   pip install "hermes-rheo[notebooks]"     # SciencePlots and OpenCV for the tutorials
+   uv add "hermes-rheo[mastercurves,notebooks]"  # same extras with uv
+
+`mastercurves <https://github.com/krlennon/mastercurves>`_ is GPL-3.0
+licensed, so it is an optional extra rather than a required dependency of
+the MIT-licensed ``hermes-rheo``. It is imported only when a master curve
+is built.
 
 Model fitting with pyRheo models requires pyRheo, which is not on PyPI:
 

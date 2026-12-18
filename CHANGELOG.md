@@ -7,6 +7,49 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `CompositeMasterCurve(shift_source="complex modulus")` fits the shift
+  factors once on `shift_source` and applies them to every quantity, so
+  G′, G″ and tan δ share one a_T per state (and one b_T with
+  `vertical_shift=True`; dimensionless quantities are not shifted
+  vertically). `shift_source=None` keeps independent shifting per quantity.
+- `AutomatedMasterCurve(shift_factors=..., vertical_shift_factors=...)`
+  applies given shift factors (list in state order or `{state: factor}`)
+  without fitting. A missing `"complex modulus"` is computed from the
+  storage and loss moduli with a warning. `details["shift_mode"]` and
+  `details["shift_source"]` record which shift factors were used.
+- `AutomatedMasterCurve` and `CompositeMasterCurve` accept `shift_bounds`,
+  the bounds on the shift-factor ratio between neighbouring states
+  (previously fixed at the mastercurves default `(1e-2, 1)`, i.e. at most
+  two decades per step). After a fit, a warning is raised when a neighbour
+  shift sits on a bound other than 1 (the shift may be truncated) or when
+  the shifted neighbouring curves overlap less than `min_overlap` (default
+  0.1) of their abscissa range. `details["horizontal_shift_bounds"]`,
+  `details["shifts_at_bound"]` and `details["neighbour_overlap"]` record the
+  checks. Use `shift_bounds=(1e-4, 1)` for time–temperature superposition
+  through the glass transition.
+- `AutomatedMasterCurve(vertical_shift="entropic")` (and
+  `CompositeMasterCurve`) applies the entropic vertical shift
+  b_T = T_ref/T (absolute temperatures; density changes neglected) and fits
+  only the horizontal shifts. Dimensionless quantities (tan δ, phase angle,
+  loss factor) are not shifted; temperatures in °C are converted to K.
+  `details["vertical_shift"]` is `"entropic"`.
+- `ShiftFactorModel(weighted=True)` fits WLF and Arrhenius to the steps
+  Δlog a_T between neighbouring states, weighted by their uncertainties
+  from the master-curve fit, so poorly constrained steps count less.
+  `WLFModel.fit` and `ArrheniusModel.fit` accept `step_uncertainties`.
+- `details["horizontal_step_uncertainties"]` and
+  `details["vertical_step_uncertainties"]` hold the uncertainty of each
+  shift relative to its neighbour, from which `change_ref` propagates the
+  uncertainties to any reference state.
+- `FrequencyToTime(equilibrium_modulus=...)` adds the constant that
+  `G_from_eta1` misses for solids and for data that do not reach terminal
+  flow: η′ = G″/ω has no contribution from the equilibrium modulus or from
+  relaxation slower than the data window. `"auto"` estimates it as the
+  median of `G_from_eta2 - G_from_eta1` for t between t_max/100 and
+  t_max/10; a number can also be given. The value is stored in
+  `details["frequency_to_time"]["equilibrium_modulus"]`. The default output
+  is unchanged; without it, a warning is raised when G′ > G″ at the lowest
+  frequency.
 - `RecoveryRheology(max_step_duration=...)` excludes step-function loading
   steps longer than the given duration (and their transient recoveries),
   e.g. where the recoverable strain has levelled off and its rate is not
@@ -67,6 +110,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Excel export). `plot_step_results(quantity="rate")` plots them.
 
 ### Changed
+- `mastercurves` (GPL-3.0) is no longer a required dependency, so a plain
+  `pip install hermes-rheo` pulls in no GPL-licensed code. Install the new
+  `mastercurves` extra (`pip install "hermes-rheo[mastercurves]"`, also in
+  `all`) to use `AutomatedMasterCurve` and `CompositeMasterCurve`; without
+  it they raise an `ImportError` naming the extra. `mastercurves` is
+  imported only when a master curve is built.
+- `CompositeMasterCurve` now shares the complex-modulus shift factors
+  across quantities by default; previously each quantity was superposed
+  independently (now `shift_source=None`).
 - The tutorial book is published at
   <https://3mcloud.github.io/hermes-rheo/tutorial_notebooks/> (formerly
   `/tutorials/`, easily confused with the API docs' `tutorials.html`), and the
@@ -113,6 +165,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loop is always built from the unshifted pair-averaged strains.
 
 ### Fixed
+- `MasterCurveMeasurement.change_ref` propagates the shift uncertainties
+  from the fitted neighbour steps for any reference state and on repeated
+  calls. mastercurves' `change_ref` used the wrong step for states below the
+  reference and left the uncertainties unchanged after the first call. With
+  `vertical_shift=True`, `change_ref` no longer fails with a `ValueError`
+  about an inhomogeneous array. A reference that is not one of `states` now
+  raises a `ValueError` naming the nearest state instead of being ignored.
 - `RecoveryRheology(method="oscillatory")`: the loss moduli G″_tot,
   G″_solid and G″_fluid are 2⟨γ̇_x σ⟩/(ω γ_0²) and the Fourier G″ is the
   out-of-phase stress over the strain amplitude. Both carried an extra

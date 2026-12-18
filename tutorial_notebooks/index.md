@@ -7,10 +7,11 @@ demonstrates one reader or transform in isolation.
 :::{note}
 The tutorials use [SciencePlots](https://github.com/garrettj403/SciencePlots)
 for publication-quality figures.  To run and visualise the notebooks in
-your own environment, install the notebook extra:
+your own environment, install the notebook extra, plus the `mastercurves`
+extra for the master-curve tutorials:
 
 ```bash
-pip install "hermes-rheo[notebooks]"
+pip install "hermes-rheo[mastercurves,notebooks]"
 ```
 :::
 

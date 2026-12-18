@@ -43,8 +43,13 @@ building blocks instead of re-implementing them.
 
 ```bash
 pip install hermes-rheo                 # or: uv pip install hermes-rheo
+pip install "hermes-rheo[mastercurves]" # AutomatedMasterCurve / CompositeMasterCurve
 pip install "hermes-rheo[notebooks]"    # SciencePlots style and video export
 ```
+
+`AutomatedMasterCurve` and `CompositeMasterCurve` need the
+`mastercurves` extra (GPL-3.0, so not installed by default). Without it
+they raise an `ImportError` naming the extra; every other tool works.
 
 In a notebook, use `%pip install ...` and restart the kernel if
 `hermes_rheo` was already imported (on Databricks:
@@ -194,6 +199,7 @@ from hermes_rheo.visualization import use_science_style, get_unit, axis_label
 
 use_science_style()                 # needs the [notebooks] extra
 warnings.filterwarnings("ignore")   # optimiser messages from master curves and fits
+warnings.filterwarnings("default", module="hermes_rheo")   # keep hermes-rheo data checks
 DATA = Path("data")                 # ask the user where the files are
 RESULTS = DATA.parent / "results"; RESULTS.mkdir(parents=True, exist_ok=True)
 ```
@@ -287,14 +293,16 @@ from hermes_rheo.visualization import plot_master_curve, plot_shift_factors
 sweeps = read_file(DATA / "frequency_sweep_tts.txt", file_reader=TriosRheoReader,
                    create_composite_datasets=True)
 mc = AutomatedMasterCurve(state="temperature", state_mode="average",
-                          x="angular frequency", y="storage modulus")(sweeps)
+                          x="angular frequency", y="storage modulus",
+                          shift_bounds=(1e-4, 1))(sweeps)   # up to 4 decades per step (near Tg)
 # OWChirp data: (OWChirpAnalysis() + AutomatedMasterCurve(...))(raw)
+print(mc.details["shifts_at_bound"], mc.details["neighbour_overlap"])
 
 T_REF = 20
 mc.change_ref(min(mc.states, key=lambda T: abs(T - T_REF)))   # must be one of mc.states
 fig, axes = plot_master_curve(mc)
 
-wlf = ShiftFactorModel(model="WLF")(mc)          # or model="Arrhenius"
+wlf = ShiftFactorModel(model="WLF", weighted=True)(mc)   # or model="Arrhenius"
 wlf.print_parameters()
 fig, ax = plot_shift_factors(wlf)
 
@@ -306,9 +314,32 @@ mc.to_excel(RESULTS / "master_curve.xlsx")
 - Several quantities with shared shift factors:
   `CompositeMasterCurve(n_curves=3, y_quantities=["storage modulus", "loss modulus", "tan(delta)"], state="temperature", x="angular frequency")(sweeps)`;
   call `change_ref` on each of `result.measurements`; select one with
-  `result.get_mastercurve("loss modulus")`.
+  `result.get_mastercurve("loss modulus")`. The shift factors are fitted
+  once on `shift_source` (default `"complex modulus"`, computed from G′ and
+  G″ with a warning if the column is missing) and applied to every
+  quantity. `shift_source="tan(delta)"` uses tan δ instead;
+  `shift_source=None` fits each quantity independently (each gets its own
+  a_T). `details["shift_mode"]` / `details["shift_source"]` record the choice.
+- Apply known shift factors without fitting:
+  `AutomatedMasterCurve(y="loss modulus", shift_factors={T: a_T, ...})`
+  (or a list in sorted state order; `vertical_shift_factors=` likewise).
+- `shift_bounds` bounds the shift-factor ratio between neighbouring states
+  (default `(1e-2, 1)`: at most two decades per step, one direction). Use
+  `(1e-4, 1)` for time–temperature superposition through Tg; keep the
+  default for time–cure superposition. hermes-rheo warns when a step sits on
+  a bound (`details["shifts_at_bound"]`) or when neighbouring shifted curves
+  overlap less than `min_overlap=0.1` (`details["neighbour_overlap"]`); tell
+  the user, since those shifts are not determined by the data.
 - Set `vertical_shift=True` only if the curves are also shifted vertically
-  (default `False`).
+  (default `False`); it fits a free b_T per state. For the usual entropic
+  correction of polymer moduli use `vertical_shift="entropic"`:
+  b_T = T_ref/T in kelvin (°C converted; density neglected), only a_T is
+  fitted, and tan δ / phase angle are never shifted vertically. It needs a
+  temperature `state`.
+- `ShiftFactorModel(weighted=True)` fits WLF / Arrhenius to the steps
+  between neighbouring states, weighted by their fit uncertainties
+  (`details["horizontal_step_uncertainties"]`), so poorly constrained steps
+  count less. It needs a master curve, not a `(T, a_T)` tuple.
 - For one sweep step that spans several temperatures, apply
   `SplitTemperatureSweep()` first.
 
@@ -343,8 +374,9 @@ prony = FitModel(model="custom", model_name="MultiModeMaxwell", n_modes=6)(sweep
 - Master curve: `(OWChirpAnalysis() + CompositeMasterCurve(...) + FitModel(...))(raw)`.
   `FitModel` puts G′ and G″ on one frequency grid (`n_interp` points).
 - G(t): `FitModel(domain="relaxation", model_name="FractionalMaxwell")` on
-  the output of `FrequencyToTime` (default `relaxation_name="G_from_eta1"`),
-  or `relaxation_name="relaxation modulus"` for measured data.
+  the output of `FrequencyToTime` (default `relaxation_name="G_from_eta1"`;
+  use `FrequencyToTime(equilibrium_modulus="auto")` for solids), or
+  `relaxation_name="relaxation modulus"` for measured data.
 
 ### 6.6 Relaxation modulus and relaxation spectrum
 
@@ -355,11 +387,23 @@ from hermes_rheo.visualization import plot_relaxation_spectrum
 gt = FrequencyToTime()(sweep)        # columns: time, G_from_eta1, G_from_eta2
 t, g1, g2 = gt.datasets[0].data_arrays
 
+# solid, or G' > G'' at the lowest frequency: add the equilibrium modulus
+gt = FrequencyToTime(equilibrium_modulus="auto")(sweep)
+print(gt.details["frequency_to_time"]["equilibrium_modulus"])
+
 rs = RelaxationSpectrum(domain="frequency")
 rs(sweep)
 spec = rs.result                     # continuous: spec.s, spec.H; discrete: spec.tau, spec.g
 fig, ax = plot_relaxation_spectrum(spec)
 ```
+
+`G_from_eta1` comes from η′ = G″/ω, which has no contribution from the
+equilibrium modulus Ge. For a solid, or data that do not reach terminal
+flow, it is G(t) minus a constant. `equilibrium_modulus="auto"` estimates
+that constant from `G_from_eta2 - G_from_eta1` at long times and adds it to
+`G_from_eta1` (a number can also be given). `RelaxationSpectrum(domain="time")`
+and `FitModel(domain="relaxation")` read `G_from_eta1`, so set it before
+them. `G_from_eta2` keeps Ge but is noisy at short times.
 
 Both transforms need G′ and G″ on the same frequency grid in one dataset.
 The output of `FitModel` satisfies this. A `CompositeMasterCurve` result
@@ -509,7 +553,16 @@ All return `(fig, ax)` or `(fig, axes)`; most accept `ax=`.
   `data_array_units`.
 - **`InconsistentMeasurementsError`** with a TRIOS file containing different
   test types: use `to_experiments=False` or `default_coords="uniform"`.
-- **`change_ref` fails:** the reference must be one of `mc.states`.
+- **`change_ref` raises `ValueError` "... nearest: X":** the reference
+  must be one of `mc.states`; pick the nearest state.
+- **Master-curve warning "sits on shift_bounds":** the step was truncated;
+  widen `shift_bounds` (e.g. `(1e-4, 1)`). **"overlap by less than
+  min_overlap":** the two curves barely overlap after shifting, so their
+  shift is a guess; report it, and prefer shared shift factors
+  (`CompositeMasterCurve`) over independent G″ shifts.
+- **FrequencyToTime warning "G' > G'' at the lowest frequency":**
+  `G_from_eta1` misses the equilibrium modulus; pass
+  `equilibrium_modulus="auto"`.
 - **Fit results change between runs:** set `np.random.seed(...)` and
   increase `num_initial_guesses`.
 - **Poor fractional-model fit to a master curve** (negative R², exponents at

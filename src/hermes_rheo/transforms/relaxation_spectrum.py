@@ -324,7 +324,10 @@ class RelaxationSpectrum(MeasurementTransform):
         :math:`G(t)` column. Falls back to ``G_from_eta1`` / ``G_from_eta2``
         (written by
         :class:`~hermes_rheo.transforms.frequency_to_time.FrequencyToTime`),
-        ``relaxation modulus``, ``G_relax`` and ``modulus``.
+        ``relaxation modulus``, ``G_relax`` and ``modulus``. For solids, or
+        data that do not reach terminal flow, run ``FrequencyToTime`` with
+        ``equilibrium_modulus="auto"`` so that ``G_from_eta1`` keeps its
+        long-time plateau.
     omega_name : str, default "angular frequency"
         Angular-frequency column (frequency branch).
     storage_name, loss_name : str

@@ -41,10 +41,13 @@ dependencies = [
     "matplotlib",
     "pandas",
     "openpyxl",
-    "mastercurves",
 ]
 
 [project.optional-dependencies]
+# GPL-3.0; needed by AutomatedMasterCurve and CompositeMasterCurve.
+mastercurves = [
+    "mastercurves",
+]
 notebooks = [
     "scienceplots",
     "opencv-python",
@@ -53,7 +56,7 @@ docs = [
     "sphinx",
     "sphinx-rtd-theme",
 ]
-all = ["hermes-rheo[notebooks,docs]"]
+all = ["hermes-rheo[mastercurves,notebooks,docs]"]
 
 [project.urls]
 Documentation = "https://3mcloud.github.io/hermes-rheo/"
@@ -63,6 +66,7 @@ Changelog = "https://github.com/3mcloud/hermes-rheo/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
+    "mastercurves",
     "pytest>=8",
     "pytest-cov",
     "ruff>=0.6",

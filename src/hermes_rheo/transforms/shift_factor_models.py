@@ -28,6 +28,35 @@ def _finite_pairs(temperatures, log_shift_factors):
     return temperatures[mask], log_shift_factors[mask]
 
 
+def _neighbour_steps(temperatures, log_shift_factors, step_uncertainties):
+    """Return ``(T_prev, T, dlog10_aT, sigma)`` for each finite neighbour step.
+
+    *step_uncertainties* are the standard deviations of
+    ``log10(a_T[i]) - log10(a_T[i - 1])`` (the first entry is ignored).
+    Steps with zero uncertainty get the smallest positive one.
+    """
+    temperatures = np.asarray(temperatures, dtype=float)
+    log_shift_factors = np.asarray(log_shift_factors, dtype=float)
+    sigma = np.asarray(step_uncertainties, dtype=float)
+    if sigma.shape != temperatures.shape:
+        raise ValueError("step_uncertainties needs one entry per temperature.")
+    sigma = sigma[1:]
+    finite = np.isfinite(temperatures) & np.isfinite(log_shift_factors)
+    keep = finite[1:] & finite[:-1] & np.isfinite(sigma)
+    positive = sigma[keep & (sigma > 0)]
+    if positive.size == 0:
+        raise ValueError(
+            "A weighted fit needs positive shift uncertainties; fit unweighted instead."
+        )
+    sigma = np.where(sigma > 0, sigma, positive.min())
+    return (
+        temperatures[:-1][keep],
+        temperatures[1:][keep],
+        np.diff(log_shift_factors)[keep],
+        sigma[keep],
+    )
+
+
 class WLFModel:
     r"""WLF equation for the temperature dependence of shift factors.
 
@@ -70,7 +99,9 @@ class WLFModel:
         delta = temperature - reference_temperature
         return -c1 * delta / (c2 + delta)
 
-    def fit(self, temperatures, log_shift_factors, reference_temperature=None):
+    def fit(
+        self, temperatures, log_shift_factors, reference_temperature=None, step_uncertainties=None
+    ):
         """Fit the WLF constants to shift-factor data.
 
         Parameters
@@ -81,12 +112,18 @@ class WLFModel:
             Base-10 logarithm of the horizontal shift factors, ``log10(a_T)``.
         reference_temperature : float, optional
             Overrides the value supplied at construction.
+        step_uncertainties : array_like, optional
+            Standard deviations of ``log10(a_T)`` differences between
+            consecutive states (first entry ignored). If given, the model is
+            fitted to these differences, each weighted by ``1/sigma``.
 
         Returns
         -------
         WLFModel
             ``self``, with fitted attributes populated.
         """
+        if step_uncertainties is not None:
+            steps = _neighbour_steps(temperatures, log_shift_factors, step_uncertainties)
         temperatures, log_shift_factors = _finite_pairs(temperatures, log_shift_factors)
 
         if reference_temperature is not None:
@@ -101,6 +138,12 @@ class WLFModel:
         # the best of several starts.
         def _sse(params):
             c1, c2 = params
+            if step_uncertainties is not None:
+                t_prev, t_next, d_log, sigma = steps
+                d_model = self._equation(t_next, c1, c2, t_ref) - self._equation(
+                    t_prev, c1, c2, t_ref
+                )
+                return float(np.sum(((d_log - d_model) / sigma) ** 2))
             return float(
                 np.sum((log_shift_factors - self._equation(temperatures, c1, c2, t_ref)) ** 2)
             )
@@ -190,7 +233,9 @@ class ArrheniusModel:
             return temperatures + _CELSIUS_TO_KELVIN
         return temperatures
 
-    def fit(self, temperatures, log_shift_factors, reference_temperature=None):
+    def fit(
+        self, temperatures, log_shift_factors, reference_temperature=None, step_uncertainties=None
+    ):
         """Fit the activation energy to shift-factor data.
 
         Parameters
@@ -202,12 +247,18 @@ class ArrheniusModel:
             Base-10 logarithm of the horizontal shift factors, ``log10(a_T)``.
         reference_temperature : float, optional
             Overrides the value supplied at construction.
+        step_uncertainties : array_like, optional
+            Standard deviations of ``log10(a_T)`` differences between
+            consecutive states (first entry ignored). If given, the model is
+            fitted to these differences, each weighted by ``1/sigma``.
 
         Returns
         -------
         ArrheniusModel
             ``self``, with fitted attributes populated.
         """
+        if step_uncertainties is not None:
+            steps = _neighbour_steps(temperatures, log_shift_factors, step_uncertainties)
         temperatures, log_shift_factors = _finite_pairs(temperatures, log_shift_factors)
 
         if reference_temperature is not None:
@@ -222,7 +273,12 @@ class ArrheniusModel:
         def _model(_x, ea):
             return (ea / (_R * _LN10)) * _x
 
-        popt, _ = curve_fit(_model, x, log_shift_factors, p0=[1.0e5], maxfev=100000)
+        if step_uncertainties is None:
+            popt, _ = curve_fit(_model, x, log_shift_factors, p0=[1.0e5], maxfev=100000)
+        else:
+            t_prev, t_next, d_log, sigma = steps
+            dx = 1.0 / self._to_kelvin(t_next) - 1.0 / self._to_kelvin(t_prev)
+            popt, _ = curve_fit(_model, dx, d_log, p0=[1.0e5], sigma=sigma, maxfev=100000)
         self.activation_energy = float(popt[0])
         self.parameters = {
             "activation_energy": self.activation_energy,
@@ -261,6 +317,16 @@ class ShiftFactorModel:
     (``master_curve.states``) from a master curve, or a
     ``(temperatures, shift_factors)`` pair, and fits :math:`\log_{10} a_T`.
 
+    By default all shift factors count equally. With ``weighted=True`` the
+    model is fitted to the shifts between neighbouring states,
+    :math:`\Delta \log_{10} a_T`, each weighted by :math:`1/\sigma` from
+    the master curve's neighbour-step uncertainties
+    (``details["horizontal_step_uncertainties"]``). The steps are
+    independent, so this accounts for the uncertainties accumulating away
+    from the reference state, and poorly constrained steps (e.g. curves that
+    barely overlap) count less. Only relative uncertainties matter: scaling
+    all of them by one factor gives the same fit.
+
     Parameters
     ----------
     model : {"WLF", "Arrhenius"}, default "WLF"
@@ -270,6 +336,11 @@ class ShiftFactorModel:
         closest to :math:`a_T = 1` is used.
     temperature_unit : {"C", "K"}, default "C"
         Unit of the state temperatures (used by the Arrhenius model).
+    weighted : bool, default False
+        Weight the fit by the shift-factor uncertainties (see above). Needs a
+        master curve from
+        :class:`~hermes_rheo.transforms.automated_mastercurve.AutomatedMasterCurve`
+        or :class:`~hermes_rheo.transforms.automated_mastercurve.CompositeMasterCurve`.
 
     Examples
     --------
@@ -280,12 +351,15 @@ class ShiftFactorModel:
     >>> wlf.print_parameters()  # doctest: +SKIP
     """
 
-    def __init__(self, model="WLF", reference_temperature=None, temperature_unit="C"):
+    def __init__(
+        self, model="WLF", reference_temperature=None, temperature_unit="C", weighted=False
+    ):
         if model not in _MODELS:
             raise ValueError(f"model must be one of {sorted(_MODELS)}")
         self.model = model
         self.reference_temperature = reference_temperature
         self.temperature_unit = temperature_unit
+        self.weighted = weighted
         self.fitted_model = None
         self.parameters = None
         self.temperatures = None
@@ -305,9 +379,21 @@ class ShiftFactorModel:
             log_shift = np.log10(shift_factors)
         return states, log_shift
 
+    @staticmethod
+    def _step_uncertainties(target):
+        """Return the neighbour-step standard deviations of ``log10(a_T)`` of a master curve."""
+        master_curve = getattr(target, "master_curve", target)
+        steps = getattr(master_curve, "hstep_uncertainties", None)
+        if steps is None:
+            raise ValueError(
+                "weighted=True needs a master curve from AutomatedMasterCurve or "
+                "CompositeMasterCurve, which stores the shift-factor uncertainties."
+            )
+        return np.asarray(steps, dtype=float) / _LN10
+
     def __call__(self, target):
         temperatures, log_shift_factors = self._extract(target)
-        temperatures, log_shift_factors = _finite_pairs(temperatures, log_shift_factors)
+        step_uncertainties = self._step_uncertainties(target) if self.weighted else None
 
         model_cls = _MODELS[self.model]
         if self.model == "Arrhenius":
@@ -317,7 +403,8 @@ class ShiftFactorModel:
             )
         else:
             model = model_cls(reference_temperature=self.reference_temperature)
-        model.fit(temperatures, log_shift_factors)
+        model.fit(temperatures, log_shift_factors, step_uncertainties=step_uncertainties)
+        temperatures, log_shift_factors = _finite_pairs(temperatures, log_shift_factors)
 
         self.fitted_model = model
         self.parameters = model.parameters

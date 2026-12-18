@@ -27,6 +27,11 @@ uses piecewise-linear interval slopes in frequency space:
    \left[\sin(\omega_{R,k}t)-\sin(\omega_{L,k}t)\right]a_{2,k}
    +\frac{2}{\pi}\frac{\eta''(0)}{t}
 
+For a solid, :math:`G(t) = G_e + G_r(t)` and :math:`G'' = \omega\eta'` has no
+contribution from :math:`G_e`, so :math:`G_{\eta'}` returns :math:`G_r(t)`.
+Relaxation slower than :math:`1/\omega_\mathrm{min}` behaves in the same way
+within the data window. ``equilibrium_modulus`` adds this constant back.
+
 References
 ----------
 .. [RamirezTassieri2026] Ramírez, J. and Tassieri, M., *i-Rheo-Tempo: A
@@ -314,6 +319,28 @@ def _reconstruct_relaxation_modulus(
     return t, g1, g2
 
 
+def _estimate_long_time_offset(t: np.ndarray, g_eta1: np.ndarray, g_eta2: np.ndarray) -> float:
+    r"""Estimate the constant that :math:`G_{\eta'}(t)` misses.
+
+    :math:`\eta' = G''/\omega` carries no equilibrium modulus, and relaxation
+    slower than :math:`1/\omega_\mathrm{min}` adds a nearly constant term at
+    the reported times, so :math:`G_{\eta''} - G_{\eta'}` is a constant where
+    both are accurate. Its median over the long-time decade
+    :math:`[t_\mathrm{max}/100, t_\mathrm{max}/10]` is used, away from the
+    short times where :math:`G_{\eta''}` amplifies noise. Negative estimates,
+    which only noise can produce, are set to 0.
+    """
+    t_max = float(t[-1])
+    sel = (t >= t_max / 100.0) & (t <= t_max / 10.0)
+    if np.count_nonzero(sel) < 3:
+        sel = np.ones_like(t, dtype=bool)
+    diff = np.asarray(g_eta2, dtype=float)[sel] - np.asarray(g_eta1, dtype=float)[sel]
+    diff = diff[np.isfinite(diff)]
+    if diff.size == 0:
+        return 0.0
+    return max(float(np.median(diff)), 0.0)
+
+
 def _compute_constant_threshold(
     w_exp: np.ndarray,
     eta1_exp: np.ndarray,
@@ -543,6 +570,7 @@ class FrequencyToTimeResult:
     diagnostics on grid ``W_raw`` (raw) and ``W_proc``. ``mrae_*`` are set only
     when ``experimental_gt`` is given. ``dataset`` is the dataset added to
     the measurement; the ``maxwell_*`` fields hold the optional Maxwell tail.
+    ``equilibrium_modulus`` is the constant added to ``G_eta1``.
     """
 
     omega_exp: np.ndarray
@@ -581,6 +609,7 @@ class FrequencyToTimeResult:
     maxwell_wcross: float = float("nan")
     maxwell_ttail: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
     maxwell_Gtail: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
+    equilibrium_modulus: float = 0.0
 
 
 class FrequencyToTime(MeasurementTransform):
@@ -593,6 +622,16 @@ class FrequencyToTime(MeasurementTransform):
     ``time`` (s), ``G_from_eta1`` (Pa) and ``G_from_eta2`` (Pa) is prepended.
     The two moduli come from :math:`\\eta'` and :math:`\\eta''`; see Notes
     in the module docstring.
+
+    :math:`\\eta' = G''/\\omega` contains no equilibrium modulus
+    :math:`G_e`, so ``G_from_eta1`` is :math:`G(t) - G_e` for a solid. It
+    also misses the nearly constant contribution of relaxation slower than
+    :math:`1/\\omega_\\mathrm{min}` when the data do not reach terminal
+    flow. ``G_from_eta2`` keeps both but amplifies noise at short times.
+    ``equilibrium_modulus`` adds the missing constant to ``G_from_eta1``,
+    which downstream transforms (``RelaxationSpectrum(domain="time")``,
+    ``FitModel(domain="relaxation")``) use by default. Without it, a
+    warning is raised when :math:`G' > G''` at the lowest frequency.
 
     The reconstruction is stored in ``details["frequency_to_time_result"]``
     and the method, settings and reference in ``details["frequency_to_time"]``.
@@ -636,6 +675,14 @@ class FrequencyToTime(MeasurementTransform):
         ``fit_maxwell_tail=True``.
     n_maxwell_tail_points : int, default 200
         Number of time samples of the Maxwell tail (at least 50)
+    equilibrium_modulus : float, "auto" or None, default None
+        Constant added to ``G_from_eta1``, in the units of the moduli: the
+        equilibrium modulus of a solid plus any relaxation slower than the
+        data window. ``"auto"``
+        estimates it as the median of ``G_from_eta2 - G_from_eta1`` over the
+        long-time decade :math:`[t_\\mathrm{max}/100, t_\\mathrm{max}/10]`,
+        where both are smooth. The value used is stored in
+        ``details["frequency_to_time"]["equilibrium_modulus"]``.
 
     Examples
     --------
@@ -667,10 +714,16 @@ class FrequencyToTime(MeasurementTransform):
         fit_maxwell_tail: bool = False,
         use_maxwell_eta10: bool = False,
         n_maxwell_tail_points: int = 200,
+        equilibrium_modulus: float | str | None = None,
         *args: Any,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        if isinstance(equilibrium_modulus, str) and equilibrium_modulus != "auto":
+            raise ValueError(
+                f"equilibrium_modulus must be a number, 'auto' or None, got {equilibrium_modulus!r}"
+            )
+        self.equilibrium_modulus = equilibrium_modulus
         self.units = units
         self.lf_poly_order = lf_poly_order
         self.lf_fit_decades = lf_fit_decades
@@ -803,6 +856,24 @@ class FrequencyToTime(MeasurementTransform):
             eta20=eta20,
         )
 
+        if self.equilibrium_modulus is None:
+            equilibrium_modulus = 0.0
+            if gp_exp[0] > gpp_exp[0]:
+                warnings.warn(
+                    "G' > G'' at the lowest frequency: the data do not reach terminal "
+                    "flow, and G_from_eta1 (from eta' = G''/omega) misses the "
+                    "equilibrium modulus and relaxation slower than the data window, "
+                    "so it underestimates G(t) by a constant. Pass "
+                    "equilibrium_modulus='auto' (or a value) to add it, or "
+                    "compare with G_from_eta2.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        elif self.equilibrium_modulus == "auto":
+            equilibrium_modulus = _estimate_long_time_offset(t_report, g_eta1, g_eta2)
+        else:
+            equilibrium_modulus = float(self.equilibrium_modulus)
+        g_eta1 = g_eta1 + equilibrium_modulus
         w_raw, delta_a1_raw, delta_a2_raw = _slope_jumps(omega_exp, eta1_exp, eta2_exp)
         _, delta_a1_proc, delta_a2_proc = _slope_jumps(w_proc, eta1_proc, eta2_proc)
 
@@ -855,6 +926,7 @@ class FrequencyToTime(MeasurementTransform):
             maxwell_wcross=maxwell_wcross,
             maxwell_ttail=maxwell_ttail,
             maxwell_Gtail=maxwell_Gtail,
+            equilibrium_modulus=equilibrium_modulus,
         )
 
         self._result = result
@@ -875,7 +947,9 @@ class FrequencyToTime(MeasurementTransform):
                 "n_time_points": self.n_time_points,
                 "fit_maxwell_tail": self.fit_maxwell_tail,
                 "use_maxwell_eta10": self.use_maxwell_eta10,
+                "equilibrium_modulus": self.equilibrium_modulus,
             },
+            "equilibrium_modulus": equilibrium_modulus,
             "references": [
                 "Ramirez and Tassieri, J. Rheol. 70, 1089 (2026), doi:10.1122/8.0001232"
             ],
