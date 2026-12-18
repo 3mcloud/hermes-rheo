@@ -366,8 +366,9 @@ prony = FitModel(model="custom", model_name="MultiModeMaxwell", n_modes=6)(sweep
 - Master curve: `(OWChirpAnalysis() + CompositeMasterCurve(...) + FitModel(...))(raw)`.
   `FitModel` puts G′ and G″ on one frequency grid (`n_interp` points).
 - G(t): `FitModel(domain="relaxation", model_name="FractionalMaxwell")` on
-  the output of `FrequencyToTime` (default `relaxation_name="G_from_eta1"`),
-  or `relaxation_name="relaxation modulus"` for measured data.
+  the output of `FrequencyToTime` (default `relaxation_name="G_from_eta1"`;
+  use `FrequencyToTime(equilibrium_modulus="auto")` for solids), or
+  `relaxation_name="relaxation modulus"` for measured data.
 
 ### 6.6 Relaxation modulus and relaxation spectrum
 
@@ -378,11 +379,23 @@ from hermes_rheo.visualization import plot_relaxation_spectrum
 gt = FrequencyToTime()(sweep)        # columns: time, G_from_eta1, G_from_eta2
 t, g1, g2 = gt.datasets[0].data_arrays
 
+# solid, or G' > G'' at the lowest frequency: add the equilibrium modulus
+gt = FrequencyToTime(equilibrium_modulus="auto")(sweep)
+print(gt.details["frequency_to_time"]["equilibrium_modulus"])
+
 rs = RelaxationSpectrum(domain="frequency")
 rs(sweep)
 spec = rs.result                     # continuous: spec.s, spec.H; discrete: spec.tau, spec.g
 fig, ax = plot_relaxation_spectrum(spec)
 ```
+
+`G_from_eta1` comes from η′ = G″/ω, which has no contribution from the
+equilibrium modulus Ge. For a solid, or data that do not reach terminal
+flow, it is G(t) minus a constant. `equilibrium_modulus="auto"` estimates
+that constant from `G_from_eta2 - G_from_eta1` at long times and adds it to
+`G_from_eta1` (a number can also be given). `RelaxationSpectrum(domain="time")`
+and `FitModel(domain="relaxation")` read `G_from_eta1`, so set it before
+them. `G_from_eta2` keeps Ge but is noisy at short times.
 
 Both transforms need G′ and G″ on the same frequency grid in one dataset.
 The output of `FitModel` satisfies this. A `CompositeMasterCurve` result
@@ -538,6 +551,9 @@ All return `(fig, ax)` or `(fig, axes)`; most accept `ax=`.
   min_overlap":** the two curves barely overlap after shifting, so their
   shift is a guess; report it, and prefer shared shift factors
   (`CompositeMasterCurve`) over independent G″ shifts.
+- **FrequencyToTime warning "G' > G'' at the lowest frequency":**
+  `G_from_eta1` misses the equilibrium modulus; pass
+  `equilibrium_modulus="auto"`.
 - **Fit results change between runs:** set `np.random.seed(...)` and
   increase `num_initial_guesses`.
 - **Poor fractional-model fit to a master curve** (negative R², exponents at

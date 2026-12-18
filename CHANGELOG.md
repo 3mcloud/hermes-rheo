@@ -27,6 +27,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `details["shifts_at_bound"]` and `details["neighbour_overlap"]` record the
   checks. Use `shift_bounds=(1e-4, 1)` for time–temperature superposition
   through the glass transition.
+- `FrequencyToTime(equilibrium_modulus=...)` adds the constant that
+  `G_from_eta1` misses for solids and for data that do not reach terminal
+  flow: η′ = G″/ω has no contribution from the equilibrium modulus or from
+  relaxation slower than the data window. `"auto"` estimates it as the
+  median of `G_from_eta2 - G_from_eta1` for t between t_max/100 and
+  t_max/10; a number can also be given. The value is stored in
+  `details["frequency_to_time"]["equilibrium_modulus"]`. The default output
+  is unchanged; without it, a warning is raised when G′ > G″ at the lowest
+  frequency.
 - `RecoveryRheology(max_step_duration=...)` excludes step-function loading
   steps longer than the given duration (and their transient recoveries),
   e.g. where the recoverable strain has levelled off and its rate is not
