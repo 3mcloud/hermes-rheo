@@ -200,6 +200,41 @@ def test_master_curve_flags_shifts_on_bound_and_low_overlap():
     assert not [w for w in record if "master curve:" in str(w.message)]
 
 
+def test_master_curve_change_ref_propagates_step_uncertainties():
+    """Accumulate the neighbour-step uncertainties from the new reference on both sides."""
+    steps = np.array([0.0, 0.1, 0.2, 0.3])
+    a_t = np.array([1.0, 0.5, 0.2, 0.1])
+    b_t = np.array([1.0, 1.1, 1.2, 1.3])
+    from_first = np.sqrt(np.cumsum(steps**2))
+    mc = AutomatedMasterCurve(
+        y="loss modulus",
+        shift_factors=list(a_t),
+        shift_uncertainties=list(a_t * from_first),
+        vertical_shift_factors=list(b_t),
+        vertical_shift_uncertainties=list(b_t * from_first),
+    )(_maxwell_sweeps(temperatures=(0.0, 10.0, 20.0, 30.0)))
+    np.testing.assert_allclose(mc.details["horizontal_step_uncertainties"], steps)
+
+    def relative(kind):
+        return np.divide(
+            mc.details[f"{kind}_shift_uncertainties"], mc.details[f"{kind}_shift_factors"]
+        )
+
+    for ref, expected in (
+        (3, [np.sqrt(0.14), np.sqrt(0.13), 0.3, 0.0]),
+        (1, [0.1, 0.0, 0.2, np.sqrt(0.13)]),
+        (3, [np.sqrt(0.14), np.sqrt(0.13), 0.3, 0.0]),
+    ):
+        mc.change_ref(mc.states[ref])
+        np.testing.assert_allclose(mc.hparams[0], a_t / a_t[ref])
+        np.testing.assert_allclose(relative("horizontal"), expected)
+        np.testing.assert_allclose(relative("vertical"), expected)
+    np.testing.assert_allclose(mc.details["vertical_step_uncertainties"], steps)
+
+    with pytest.raises(ValueError, match="nearest: 30"):
+        mc.change_ref(29.0)
+
+
 def test_master_curve_does_not_flag_unshifted_states():
     """A ratio of 1 means no shift (e.g. no cure progress), not a truncated shift."""
     with warnings.catch_warnings(record=True) as record:

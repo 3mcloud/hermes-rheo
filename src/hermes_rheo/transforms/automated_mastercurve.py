@@ -37,9 +37,13 @@ def _master_curve_class():
             "MasterCurveExtended",
             (master_curve_base,),
             {
-                "__doc__": ":class:`mastercurves.MasterCurve` with an Excel export.",
+                "__doc__": (
+                    ":class:`mastercurves.MasterCurve` with an Excel export and a "
+                    "reference change that propagates shift uncertainties correctly."
+                ),
                 "__module__": __name__,
                 "to_excel": _master_curve_to_excel,
+                "change_ref": _master_curve_change_ref,
             },
         )
         globals()["MasterCurveExtended"] = cls
@@ -93,6 +97,78 @@ def _master_curve_to_excel(self, filename):
     )
     df_long.to_excel(filename, index=False)
     print(f"Data has been exported to {filename}.")
+
+
+def _step_uncertainties(params, uncertainties):
+    """Relative uncertainty of each shift factor with respect to the previous state.
+
+    *uncertainties* are absolute and accumulated from one reference state
+    along the superposition order, as mastercurves reports them. Undoing the
+    accumulation gives one value per neighbour step that does not depend on
+    the reference state; the first entry is 0.
+    """
+    rel = np.abs(np.asarray(uncertainties, float) / np.asarray(params, float))
+    return [0.0, *np.sqrt(np.abs(np.diff(rel**2))).tolist()]
+
+
+def _cumulative_uncertainties(params, steps, ref_idx):
+    """Absolute uncertainties of *params*, accumulated from the state at *ref_idx*."""
+    steps = np.asarray(steps, float)
+    rel = np.zeros(len(steps))
+    for i in range(ref_idx - 1, -1, -1):
+        rel[i] = np.hypot(rel[i + 1], steps[i + 1])
+    for i in range(ref_idx + 1, len(steps)):
+        rel[i] = np.hypot(rel[i - 1], steps[i])
+    return (np.asarray(params, float) * rel).tolist()
+
+
+def _store_step_uncertainties(master_curve):
+    """Store the neighbour-step uncertainties of the current shift factors on *master_curve*."""
+    master_curve.hstep_uncertainties = _step_uncertainties(
+        master_curve.hparams[0], master_curve.huncertainties[0]
+    )
+    if master_curve.vparams:
+        master_curve.vstep_uncertainties = _step_uncertainties(
+            master_curve.vparams[0], master_curve.vuncertainties[0]
+        )
+
+
+def _master_curve_change_ref(self, ref_state, a_ref=1, b_ref=1):
+    """Change the reference state of the master curve.
+
+    Same arguments as :meth:`mastercurves.MasterCurve.change_ref`: if
+    *ref_state* is one of the states (and *a_ref*, *b_ref* are 1), the shift
+    factors are divided by those of that state; otherwise by *a_ref* and
+    *b_ref*. The uncertainties are accumulated again from the new reference
+    using the stored neighbour-step uncertainties, so repeated calls stay
+    consistent. This replaces the mastercurves 0.2.x method, which uses the
+    wrong neighbour step for states below the new reference, stops updating
+    the uncertainties after the first call and stores vertical uncertainties
+    as nested lists.
+    """
+    match = np.flatnonzero(np.isclose(np.asarray(self.states, float), float(ref_state)))
+    for kind, transforms, scale in (
+        ("h", self.htransforms, a_ref),
+        ("v", self.vtransforms, b_ref),
+    ):
+        if len(transforms) != 1 or transforms[0].type != "Multiply":
+            continue
+        params = getattr(self, f"{kind}params")
+        uncertainties = getattr(self, f"{kind}uncertainties")
+        steps = getattr(self, f"{kind}step_uncertainties", None)
+        if steps is None:
+            steps = _step_uncertainties(params[0], uncertainties[0])
+            setattr(self, f"{kind}step_uncertainties", steps)
+        values = np.asarray(params[0], float)
+        if match.size and scale == 1:
+            idx = int(match[0])
+            values = values / values[idx]
+            uncertainties[0] = _cumulative_uncertainties(values, steps, idx)
+        else:
+            values = values / scale
+            uncertainties[0] = (np.asarray(uncertainties[0], float) / scale).tolist()
+        params[0] = values.tolist()
+    self._shift_data()
 
 
 def _units_by_name(measurement):
@@ -331,11 +407,19 @@ class MasterCurveMeasurement(Measurement):
             }
         )
         meta.update(_diagnostic_details(master_curve))
+        if hasattr(master_curve, "hstep_uncertainties"):
+            meta["horizontal_step_uncertainties"] = [
+                float(v) for v in master_curve.hstep_uncertainties
+            ]
         if master_curve.vparams:
             meta["vertical_shift_factors"] = np.asarray(master_curve.vparams[0], float).tolist()
             meta["vertical_shift_uncertainties"] = np.asarray(
                 master_curve.vuncertainties[0], float
             ).tolist()
+            if hasattr(master_curve, "vstep_uncertainties"):
+                meta["vertical_step_uncertainties"] = [
+                    float(v) for v in master_curve.vstep_uncertainties
+                ]
         super().__init__(datasets=[curve, shifts], conditions=conditions, details=meta)
 
     @property
@@ -364,7 +448,27 @@ class MasterCurveMeasurement(Measurement):
         return self.master_curve.ytransformed
 
     def change_ref(self, state):
-        """Change the reference state and refresh the piblin datasets and details."""
+        """Change the reference state and refresh the piblin datasets and details.
+
+        *state* must be one of :attr:`states`. Shift factors are divided by
+        those of *state* and their uncertainties are accumulated again from
+        it.
+
+        Raises
+        ------
+        ValueError
+            If *state* is not one of :attr:`states`.
+        """
+        states = np.asarray(self.master_curve.states, float)
+        match = np.flatnonzero(np.isclose(states, float(state)))
+        if match.size == 0:
+            nearest = states[np.argmin(np.abs(states - float(state)))]
+            raise ValueError(
+                f"Reference state {state} is not one of the master-curve states "
+                f"(nearest: {nearest:g}). Pick one of .states, e.g. "
+                "min(mc.states, key=lambda s: abs(s - target))."
+            )
+        state = self.master_curve.states[int(match[0])]
         self.master_curve.change_ref(state)
         self.__init__(self.master_curve, *self._build_args, reference_state=state)
 
@@ -486,6 +590,17 @@ class AutomatedMasterCurve(MeasurementSetTransform):
     ``min_overlap``. ``details["horizontal_shift_bounds"]``,
     ``details["shifts_at_bound"]`` (pairs of neighbouring states) and
     ``details["neighbour_overlap"]`` (one value per pair) record the checks.
+
+    Shift-factor uncertainties come from mastercurves: each neighbour shift
+    gets an uncertainty from the curvature of the Gaussian-process
+    objective, and these are accumulated from the reference state.
+    ``details["horizontal_shift_uncertainties"]`` holds the accumulated
+    absolute uncertainties; ``details["horizontal_step_uncertainties"]``
+    holds the relative uncertainty of each shift factor with respect to the
+    previous state in superposition order (first entry 0), which does not
+    depend on the reference state (likewise ``vertical_*``).
+    :meth:`MasterCurveMeasurement.change_ref` accumulates the uncertainties
+    again from the new reference.
 
     Returns
     -------
@@ -617,6 +732,7 @@ class AutomatedMasterCurve(MeasurementSetTransform):
             )
         else:
             self._apply_fixed_shifts(master_curve, states)
+        _store_step_uncertainties(master_curve)
 
         if self.ref_state_idx is not None:
             master_curve.change_ref(master_curve.states[self.ref_state_idx])
@@ -792,9 +908,12 @@ class CompositeMasterCurve(MeasurementSetTransform):
                 vertical_shift_uncertainties=(list(mc.vuncertainties[0]) if vertical else None),
                 shift_source=self.shift_source,
             )
-            # The fit checks of the source shift factors also hold for the shared curves.
-            for key in _DIAGNOSTICS:
+            # The fit checks and neighbour-step uncertainties of the source also hold
+            # for the shared curves.
+            for key in _DIAGNOSTICS + ("hstep_uncertainties",):
                 setattr(curve.master_curve, key, getattr(mc, key))
+            if vertical:
+                curve.master_curve.vstep_uncertainties = mc.vstep_uncertainties
             curve._refresh()
             curves.append(curve)
         return MasterCurveSet(curves, quantities=self.y_quantities)
