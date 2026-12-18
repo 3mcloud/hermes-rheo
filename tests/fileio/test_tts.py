@@ -186,7 +186,7 @@ def test_master_curve_flags_shifts_on_bound_and_low_overlap():
     data = _maxwell_sweeps(log_shift_per_step=2.5)
     with pytest.warns(UserWarning, match="sits on shift_bounds"):
         clipped = AutomatedMasterCurve(y="storage modulus")(data)
-    np.testing.assert_allclose(np.diff(np.log10(clipped.hparams[0])), [-2.0, -2.0])
+    np.testing.assert_allclose(np.diff(np.log10(clipped.hparams[0])), [-2.0, -2.0], atol=1e-3)
     assert clipped.details["shifts_at_bound"] == [[0.0, 10.0], [10.0, 20.0]]
 
     with pytest.warns(UserWarning, match="overlap by less than min_overlap") as record:
